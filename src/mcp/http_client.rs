@@ -116,7 +116,7 @@ impl McpHttpClient {
         if status == StatusCode::ACCEPTED || status.is_success() {
             return Ok(());
         }
-        let body = response.text().await.unwrap_or_default();
+        let body = self.read_text(response, method, self.timeout).await?;
         Err(Error::Protocol {
             server: self.server_name.clone(),
             error: format!("notification `{method}` failed: HTTP {status}: {body}"),
@@ -303,7 +303,8 @@ impl McpHttpClient {
                     challenge,
                 });
             }
-            let body = response.text().await.unwrap_or_default();
+            let remaining = max_deadline.saturating_duration_since(Instant::now());
+            let body = self.read_text(response, method, remaining).await?;
             return Err(Error::Protocol {
                 server: self.server_name.clone(),
                 error: format!("HTTP {status}: {body}"),
@@ -315,7 +316,8 @@ impl McpHttpClient {
             });
         }
         if !(status.is_success() || status == StatusCode::ACCEPTED) {
-            let body = response.text().await.unwrap_or_default();
+            let remaining = max_deadline.saturating_duration_since(Instant::now());
+            let body = self.read_text(response, method, remaining).await?;
             return Err(Error::Protocol {
                 server: self.server_name.clone(),
                 error: format!("HTTP {status}: {body}"),
@@ -349,10 +351,14 @@ impl McpHttpClient {
         }
 
         // Some servers omit/mislabel Content-Type; detect SSE by body prefix.
-        let bytes = response
-            .bytes()
+        let remaining = max_deadline.saturating_duration_since(Instant::now());
+        let bytes = timeout(remaining, response.bytes())
             .await
-            .map_err(|source| Error::http(self.server_name.clone(), source))?;
+            .map_err(|_| Error::Timeout {
+                server: self.server_name.clone(),
+                method: method.to_string(),
+            })?
+            .map_err(|source| Error::http_for_method(self.server_name.clone(), method, source))?;
         let as_text = String::from_utf8_lossy(&bytes);
         if as_text.starts_with("event:")
             || as_text.starts_with("data:")
@@ -392,6 +398,25 @@ impl McpHttpClient {
         extract_result(&self.server_name, id, &message)
     }
 
+    /// Reads a response body as text within `deadline`.
+    ///
+    /// A hung or failed body read is reported as such (timeout or transport error) instead of
+    /// being swallowed into an empty body.
+    async fn read_text(
+        &self,
+        response: Response,
+        method: &str,
+        deadline: Duration,
+    ) -> Result<String, Error> {
+        timeout(deadline, response.text())
+            .await
+            .map_err(|_| Error::Timeout {
+                server: self.server_name.clone(),
+                method: method.to_string(),
+            })?
+            .map_err(|source| Error::http_for_method(self.server_name.clone(), method, source))
+    }
+
     async fn post_json(&mut self, payload: &Value) -> Result<Response, Error> {
         let url = self
             .legacy_message_url
@@ -411,17 +436,17 @@ impl McpHttpClient {
         }
         req = self.apply_common_headers(req)?;
 
+        let method = payload
+            .get("method")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
         timeout(self.timeout, req.send())
             .await
             .map_err(|_| Error::Timeout {
                 server: self.server_name.clone(),
-                method: payload
-                    .get("method")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown")
-                    .to_string(),
+                method: method.to_string(),
             })?
-            .map_err(|source| Error::http(self.server_name.clone(), source))
+            .map_err(|source| Error::http_for_method(self.server_name.clone(), method, source))
     }
 
     fn apply_common_headers(
@@ -495,7 +520,7 @@ impl McpHttpClient {
                 }
                 Ok(Some(Err(err))) => {
                     if resumes_remaining == 0 || target_id.is_none() {
-                        return Err(Error::http(self.server_name.clone(), err));
+                        return Err(Error::http_for_method(self.server_name.clone(), "sse", err));
                     }
                     warn!(
                         server = %self.server_name,
@@ -804,6 +829,72 @@ mod tests {
             .unwrap_or("")
             .to_string();
         (id, method)
+    }
+
+    #[tokio::test]
+    async fn hung_response_body_is_reported_as_timeout() {
+        use crate::provider::raw_http_test_server::{spawn, After};
+
+        let response = b"HTTP/1.1 200 OK\r\n\
+            Content-Type: application/json\r\n\
+            Content-Length: 1000\r\n\r\n\
+            {\"jsonrpc\":\"2.0\""
+            .to_vec();
+        let base = spawn(response, After::Hold).await;
+        let mut client = McpHttpClient::connect_uninitialized_for_test(
+            "remote",
+            &format!("{base}/mcp"),
+            HashMap::new(),
+            None,
+            200,
+        )
+        .await
+        .expect("client");
+
+        let err = client
+            .request("tools/list", json!({}))
+            .await
+            .expect_err("hung body");
+        assert!(
+            matches!(
+                err,
+                Error::Timeout { ref server, ref method }
+                    if server == "remote" && method == "tools/list"
+            ),
+            "unexpected error: {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn truncated_response_body_reports_cause_not_decode_wrapper() {
+        use crate::provider::raw_http_test_server::{spawn, After};
+
+        let response = b"HTTP/1.1 200 OK\r\n\
+            Content-Type: application/json\r\n\
+            Content-Length: 1000\r\n\r\n\
+            {\"jsonrpc\":\"2.0\""
+            .to_vec();
+        let base = spawn(response, After::Close).await;
+        let mut client = McpHttpClient::connect_uninitialized_for_test(
+            "remote",
+            &format!("{base}/mcp"),
+            HashMap::new(),
+            None,
+            5_000,
+        )
+        .await
+        .expect("client");
+
+        let err = client
+            .request("tools/list", json!({}))
+            .await
+            .expect_err("truncated body");
+        assert!(matches!(err, Error::Http { .. }), "unexpected: {err:?}");
+        let message = err.to_string();
+        assert!(
+            !message.contains("decoding response body"),
+            "decode wrapper leaked: {message}"
+        );
     }
 
     #[tokio::test]

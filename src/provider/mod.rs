@@ -4,6 +4,8 @@
 //! The OpenAI-compatible HTTP adapter is `pub(crate)`.
 
 pub(crate) mod openai_compat;
+#[cfg(test)]
+pub(crate) mod raw_http_test_server;
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -24,14 +26,62 @@ pub enum Error {
     MissingApiKey(String),
     #[error("invalid provider base_url: {0}")]
     InvalidBaseUrl(String),
-    #[error("http transport error: {0}")]
+    #[error("http transport error: {}", transport_error_detail(.0))]
     Http(#[from] reqwest::Error),
+    #[error("request timed out after {timeout_ms} ms")]
+    Timeout { timeout_ms: u64 },
     #[error("provider returned status {status}: {body}")]
     HttpStatus { status: StatusCode, body: String },
     #[error("failed to decode provider response: {0}")]
     Decode(#[from] serde_json::Error),
     #[error("provider response has no choices")]
     EmptyChoices,
+}
+
+impl Error {
+    /// Classifies a transport failure: a timeout (while connecting, waiting for headers, or
+    /// reading the body) becomes [`Error::Timeout`]; everything else stays [`Error::Http`].
+    pub(crate) fn from_transport(err: reqwest::Error, timeout_ms: u64) -> Self {
+        if err.is_timeout() {
+            Self::Timeout { timeout_ms }
+        } else {
+            Self::Http(err)
+        }
+    }
+}
+
+/// Wrapper texts that reqwest/hyper emit without naming the underlying cause.
+const GENERIC_TRANSPORT_WRAPPERS: [&str; 4] = [
+    "error decoding response body",
+    "request or response body error",
+    "error sending request",
+    "error reading a body from connection",
+];
+
+/// Describes a transport error by its underlying cause.
+///
+/// reqwest reports body read failures (timeouts, truncated or reset connections) as
+/// `error decoding response body`, and send failures as `error sending request`, which hides
+/// the actual reason. This walks the `source` chain, skipping those empty wrappers. When the
+/// chain has nothing more specific, the original text is returned.
+pub(crate) fn transport_error_detail(err: &reqwest::Error) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut source = std::error::Error::source(err);
+    while let Some(link) = source {
+        let text = link.to_string();
+        let generic = GENERIC_TRANSPORT_WRAPPERS
+            .iter()
+            .any(|wrapper| text.starts_with(wrapper));
+        if !generic && parts.last() != Some(&text) {
+            parts.push(text);
+        }
+        source = link.source();
+    }
+    if parts.is_empty() {
+        err.to_string()
+    } else {
+        parts.join(": ")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
