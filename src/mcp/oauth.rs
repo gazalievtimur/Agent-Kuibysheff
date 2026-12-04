@@ -545,7 +545,10 @@ impl McpOAuth {
             .map_err(|source| Error::http(self.server_name.clone(), source))?;
         if !resp.status().is_success() {
             let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
+            let text = resp
+                .text()
+                .await
+                .map_err(|source| Error::http(self.server_name.clone(), source))?;
             return Err(Error::OAuth {
                 server: self.server_name.clone(),
                 error: format!("dynamic client registration failed: HTTP {status}: {text}"),
@@ -580,7 +583,10 @@ impl McpOAuth {
             .map_err(|source| Error::http(self.server_name.clone(), source))?;
         if !resp.status().is_success() {
             let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
+            let text = resp
+                .text()
+                .await
+                .map_err(|source| Error::http(self.server_name.clone(), source))?;
             return Err(Error::OAuth {
                 server: self.server_name.clone(),
                 error: format!("token endpoint returned HTTP {status}: {text}"),

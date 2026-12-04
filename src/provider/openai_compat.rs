@@ -215,9 +215,13 @@ impl OpenAiCompatClient {
             .get(models_url.as_str())
             .bearer_auth(&self.api_key)
             .send()
-            .await?;
+            .await
+            .map_err(|err| Error::from_transport(err, self.cfg.timeout_ms))?;
         let status = response.status();
-        let body = response.text().await.unwrap_or_default();
+        let body = response
+            .text()
+            .await
+            .map_err(|err| Error::from_transport(err, self.cfg.timeout_ms))?;
         if status.is_success() {
             return Ok(format!("GET /models → {status}"));
         }
@@ -322,7 +326,8 @@ impl ModelClient for OpenAiCompatClient {
             let response = match response {
                 Ok(v) => v,
                 Err(err) => {
-                    let message = err.to_string();
+                    let error = Error::from_transport(err, self.cfg.timeout_ms);
+                    let message = error.to_string();
                     attempts.push(self.accounting_attempt(AttemptDraft {
                         attempt: retry_index + 1,
                         occurred_at_ms,
@@ -337,10 +342,7 @@ impl ModelClient for OpenAiCompatClient {
                         error: Some(message),
                     }));
                     if retry_index >= self.cfg.max_retries {
-                        return Err(AccountedProviderError {
-                            error: Error::Http(err),
-                            attempts,
-                        });
+                        return Err(AccountedProviderError { error, attempts });
                     }
                     sleep(self.backoff_with_jitter(retry_index)).await;
                     retry_index += 1;
@@ -354,6 +356,7 @@ impl ModelClient for OpenAiCompatClient {
             let text = match response.text().await {
                 Ok(text) => text,
                 Err(err) => {
+                    let error = Error::from_transport(err, self.cfg.timeout_ms);
                     attempts.push(self.accounting_attempt(AttemptDraft {
                         attempt: retry_index + 1,
                         occurred_at_ms,
@@ -365,12 +368,9 @@ impl ModelClient for OpenAiCompatClient {
                         usage_reported: false,
                         billable_metrics: BTreeMap::new(),
                         reported_cost: None,
-                        error: Some(err.to_string()),
+                        error: Some(error.to_string()),
                     }));
-                    return Err(AccountedProviderError {
-                        error: Error::Http(err),
-                        attempts,
-                    });
+                    return Err(AccountedProviderError { error, attempts });
                 }
             };
             let payload_parse = serde_json::from_str::<Value>(&text);
@@ -1209,6 +1209,125 @@ mod tests {
             Ok(_) => panic!("expected invalid base_url error"),
         };
         assert!(matches!(err, Error::InvalidBaseUrl(_)));
+    }
+
+    const PARTIAL_JSON_RESPONSE: &[u8] = b"HTTP/1.1 200 OK\r\n\
+        Content-Type: application/json\r\n\
+        Content-Length: 1000\r\n\r\n\
+        {\"choices\":[{\"message\":";
+
+    fn timeout_config(base_url: &str, timeout_ms: u64) -> ProviderConfig {
+        let mut cfg = test_config(base_url);
+        cfg.timeout_ms = timeout_ms;
+        cfg
+    }
+
+    async fn complete_failure(base_url: &str, timeout_ms: u64) -> AccountedProviderError {
+        let client = OpenAiCompatClient::new(timeout_config(base_url, timeout_ms)).expect("client");
+        client
+            .complete_accounted(&[ChatMessage::new(ChatRole::User, "hi")])
+            .await
+            .expect_err("transport failure")
+    }
+
+    #[tokio::test]
+    async fn body_timeout_reports_timeout_not_decode_error() {
+        use crate::provider::raw_http_test_server::{spawn, After};
+
+        let base = spawn(PARTIAL_JSON_RESPONSE.to_vec(), After::Hold).await;
+        let failure = complete_failure(&format!("{base}/v1"), 300).await;
+
+        assert!(
+            matches!(failure.error, Error::Timeout { timeout_ms: 300 }),
+            "unexpected error: {:?}",
+            failure.error
+        );
+        let message = failure.error.to_string();
+        assert_eq!(message, "request timed out after 300 ms");
+        assert_eq!(failure.attempts.len(), 1);
+        assert_eq!(
+            failure.attempts[0].error.as_deref(),
+            Some("request timed out after 300 ms")
+        );
+    }
+
+    #[tokio::test]
+    async fn header_timeout_reports_timeout_after_retries() {
+        use crate::provider::raw_http_test_server::{spawn, After};
+
+        let base = spawn(Vec::new(), After::Hold).await;
+        let mut cfg = timeout_config(&format!("{base}/v1"), 200);
+        cfg.max_retries = 1;
+        let client = OpenAiCompatClient::new(cfg).expect("client");
+        let failure = client
+            .complete_accounted(&[ChatMessage::new(ChatRole::User, "hi")])
+            .await
+            .expect_err("timeout");
+
+        assert!(
+            matches!(failure.error, Error::Timeout { timeout_ms: 200 }),
+            "unexpected error: {:?}",
+            failure.error
+        );
+        assert_eq!(failure.attempts.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn truncated_body_reports_cause_not_decode_wrapper() {
+        use crate::provider::raw_http_test_server::{spawn, After};
+
+        let base = spawn(PARTIAL_JSON_RESPONSE.to_vec(), After::Close).await;
+        let failure = complete_failure(&format!("{base}/v1"), 5_000).await;
+
+        assert!(
+            matches!(failure.error, Error::Http(_)),
+            "unexpected error: {:?}",
+            failure.error
+        );
+        let message = failure.error.to_string();
+        assert!(
+            !message.contains("decoding response body"),
+            "decode wrapper leaked: {message}"
+        );
+        assert!(
+            message.len() > "http transport error: ".len(),
+            "no cause: {message}"
+        );
+        assert_eq!(failure.attempts[0].error.as_deref(), Some(message.as_str()));
+    }
+
+    #[tokio::test]
+    async fn complete_invalid_json_is_still_decode_error() {
+        use crate::provider::raw_http_test_server::{spawn, After};
+
+        let body = "not json";
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let base = spawn(response.into_bytes(), After::Close).await;
+        let failure = complete_failure(&format!("{base}/v1"), 5_000).await;
+
+        assert!(
+            matches!(failure.error, Error::Decode(_)),
+            "unexpected error: {:?}",
+            failure.error
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_body_timeout_is_not_reported_as_reachable() {
+        use crate::provider::raw_http_test_server::{spawn, After};
+
+        let base = spawn(PARTIAL_JSON_RESPONSE.to_vec(), After::Hold).await;
+        let client =
+            OpenAiCompatClient::new(timeout_config(&format!("{base}/v1"), 300)).expect("client");
+        let err = client.probe().await.expect_err("timeout");
+
+        assert!(
+            matches!(err, Error::Timeout { timeout_ms: 300 }),
+            "unexpected error: {err:?}"
+        );
     }
 
     #[tokio::test]

@@ -33,7 +33,7 @@ pub enum McpError {
     Io(#[from] std::io::Error),
     #[error("MCP payload encode/decode failed: {0}")]
     Json(#[from] serde_json::Error),
-    #[error("MCP HTTP error on server `{server}`: {source}")]
+    #[error("MCP HTTP error on server `{server}`: {}", crate::provider::transport_error_detail(.source))]
     Http {
         server: String,
         #[source]
@@ -125,11 +125,29 @@ impl McpError {
 
 impl McpError {
     /// Wraps a transport-level HTTP failure for `server`.
+    ///
+    /// A timeout reported by reqwest (even one surfaced while reading the response body) becomes
+    /// [`McpError::Timeout`] instead of an opaque HTTP error.
     #[must_use]
     pub(crate) fn http(server: impl Into<String>, source: reqwest::Error) -> Self {
-        Self::Http {
-            server: server.into(),
-            source,
+        Self::http_for_method(server, "http", source)
+    }
+
+    /// Like [`Self::http`], naming the JSON-RPC `method` in a resulting timeout.
+    #[must_use]
+    pub(crate) fn http_for_method(
+        server: impl Into<String>,
+        method: &str,
+        source: reqwest::Error,
+    ) -> Self {
+        let server = server.into();
+        if source.is_timeout() {
+            Self::Timeout {
+                server,
+                method: method.to_string(),
+            }
+        } else {
+            Self::Http { server, source }
         }
     }
 }
