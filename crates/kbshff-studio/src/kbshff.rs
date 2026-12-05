@@ -52,9 +52,13 @@ impl Kbshff {
         })?;
         if let Some(bytes) = stdin {
             if let Some(mut pipe) = child.stdin.take() {
-                pipe.write_all(&bytes)
-                    .await
-                    .map_err(|err| format!("write kbshff stdin: {err}"))?;
+                // Child may exit before draining stdin (e.g. stub matching on argv).
+                // Treat BrokenPipe as success and still collect stdout/stderr.
+                match pipe.write_all(&bytes).await {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => {}
+                    Err(err) => return Err(format!("write kbshff stdin: {err}")),
+                }
             }
         }
         let output = child

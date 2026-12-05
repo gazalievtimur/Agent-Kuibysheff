@@ -85,6 +85,9 @@ fn main() {
         return;
     }
     if (joined.contains("prompt") || joined.contains("rules")) && joined.contains("set") {
+        // Drain stdin so the parent write does not race with our exit.
+        let mut stdin = String::new();
+        let _ = io::stdin().read_to_string(&mut stdin);
         println!(r#"{{"ok":true}}"#);
         return;
     }

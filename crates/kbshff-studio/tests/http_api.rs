@@ -312,7 +312,13 @@ async fn operator_routes_cover_writes_assets_and_missing_runs() {
         r#"{"content":"p"}"#,
     )
     .await;
-    assert_eq!(prompt_put.status(), StatusCode::OK);
+    let prompt_put_status = prompt_put.status();
+    if prompt_put_status != StatusCode::OK {
+        panic!(
+            "prompt put expected 200, got {prompt_put_status}: {}",
+            body_json(prompt_put).await
+        );
+    }
 
     let rules = app
         .clone()
