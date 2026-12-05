@@ -32,7 +32,7 @@ clap = { version = "4", features = ["derive"] }
 futures = "0.3"
 rand = "0.10"
 regex = "1"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "form", "rustls", "stream"] }
 serde = { workspace = true, features = ["derive", "rc"] }
 serde_json = { workspace = true }
 serde_yaml = "0.9"
@@ -57,8 +57,6 @@ sandbox-windows = { workspace = true }
 
 [dev-dependencies]
 a2a-client = { package = "a2a-client-lf", version = "0.2", default-features = false }
-# Same reqwest tree as a2a-client-lf; lets tests hand it a no-proxy client.
-reqwest13 = { package = "reqwest", version = "0.13", default-features = false, features = ["json"] }
 tempfile = { workspace = true }
 wiremock = "0.6"
 

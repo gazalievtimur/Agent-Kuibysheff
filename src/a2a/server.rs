@@ -210,19 +210,13 @@ mod tests {
     }
 
     /// Typed A2A client bound to the card's JSON-RPC interface.
-    ///
-    /// `a2a-client` lives on its own `reqwest` 0.13 tree, so the no-proxy client
-    /// is built from the `reqwest13` alias and injected via the transport factory.
     async fn test_a2a_client(
         card: &a2a::AgentCard,
     ) -> a2a_client::A2AClient<Box<dyn a2a_client::Transport>> {
-        let http13 = reqwest13::Client::builder()
-            .no_proxy()
-            .build()
-            .expect("http13 client");
+        let http = test_http();
         let factory = A2AClientFactory::builder()
             .no_defaults()
-            .register(Arc::new(JsonRpcTransportFactory::new(Some(http13))))
+            .register(Arc::new(JsonRpcTransportFactory::new(Some(http))))
             .build();
         factory.create_from_card(card).await.expect("a2a client")
     }
