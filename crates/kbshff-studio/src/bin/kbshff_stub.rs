@@ -1,4 +1,7 @@
 //! Stand-in `kbshff` for studio tests. Prints canned JSON and sleeps on `run`.
+//!
+//! Real `kbshff` drains stdin for `--stdin` / piped MCP payloads before exiting.
+//! This stub does the same up front so the parent never races on a closed pipe.
 
 use std::env;
 use std::io::{self, Read};
@@ -6,6 +9,12 @@ use std::thread;
 use std::time::Duration;
 
 fn main() {
+    // Always consume stdin (EOF immediately when the parent used Stdio::null).
+    // Matching argv and exiting without this is a BrokenPipe race under load
+    // (seen on Linux `cargo llvm-cov` with `prompt set --stdin`).
+    let mut stdin_buf = String::new();
+    let _ = io::stdin().read_to_string(&mut stdin_buf);
+
     let args: Vec<String> = env::args().skip(1).collect();
     let joined = args.join(" ");
     if args.first().is_some_and(|arg| arg == "run") {
@@ -85,9 +94,6 @@ fn main() {
         return;
     }
     if (joined.contains("prompt") || joined.contains("rules")) && joined.contains("set") {
-        // Drain stdin so the parent write does not race with our exit.
-        let mut stdin = String::new();
-        let _ = io::stdin().read_to_string(&mut stdin);
         println!(r#"{{"ok":true}}"#);
         return;
     }
@@ -125,8 +131,6 @@ fn main() {
         );
         return;
     }
-    let mut stdin = String::new();
-    let _ = io::stdin().read_to_string(&mut stdin);
     eprintln!("stub unhandled: {joined}");
     std::process::exit(2);
 }

@@ -52,8 +52,9 @@ impl Kbshff {
         })?;
         if let Some(bytes) = stdin {
             if let Some(mut pipe) = child.stdin.take() {
-                // Child may exit before draining stdin (e.g. stub matching on argv).
-                // Treat BrokenPipe as success and still collect stdout/stderr.
+                // If the child exits before reading (crash, or a buggy peer), the
+                // write fails with BrokenPipe. That is not the useful error: keep
+                // going and surface stdout/stderr + exit status from wait below.
                 match pipe.write_all(&bytes).await {
                     Ok(()) => {}
                     Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => {}
@@ -185,4 +186,36 @@ fn failure_text(result: &ExecResult) -> String {
         return stdout.to_string();
     }
     format!("kbshff exited with status {}", result.code.unwrap_or(-1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn exec_reports_child_status_when_stdin_write_hits_broken_pipe() {
+        // Child exits immediately without reading stdin — same race shape as a
+        // stub that matched on argv and returned before draining the pipe.
+        #[cfg(windows)]
+        let (bin, args) = (
+            PathBuf::from("cmd.exe"),
+            vec!["/C".to_string(), "exit".to_string(), "0".to_string()],
+        );
+        #[cfg(not(windows))]
+        let (bin, args) = (PathBuf::from("true"), Vec::new());
+
+        let kbshff = Kbshff {
+            bin,
+            project_root: PathBuf::from("."),
+        };
+        let result = kbshff
+            .exec(&args, Some(b"payload-that-will-not-be-read".to_vec()))
+            .await
+            .expect("BrokenPipe on stdin must not fail exec itself");
+        assert!(
+            result.success,
+            "stdout={} stderr={}",
+            result.stdout, result.stderr
+        );
+    }
 }
