@@ -4,9 +4,9 @@ version = 4
 
 [[package]]
 name = "a2a-client-lf"
-version = "0.2.2"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fa4f2a7d545935d105977030023071f6c4aa85f09969c5639cbb53392329a5be"
+checksum = "e215ea699dccb2584acaf89b596689ff5b526a941f6927e70cd369c7fc12f064"
 dependencies = [
  "a2a-lf",
  "a2a-pb",
@@ -14,9 +14,9 @@ dependencies = [
  "auto_impl",
  "bytes",
  "futures",
+ "percent-encoding",
  "pin-project-lite",
  "reqwest",
- "semver",
  "serde",
  "serde_json",
  "tokio",
@@ -27,9 +27,9 @@ dependencies = [
 
 [[package]]
 name = "a2a-lf"
-version = "0.3.1"
+version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b24d0f12bb1205e7ff85edbac2ea34aedd028f31dfebe8628e3aae4a66c200bd"
+checksum = "f28300b03cd5de82c7d2547ea6afa43c59ad435ac91f69fbfffbe7442d52dab0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -41,9 +41,9 @@ dependencies = [
 
 [[package]]
 name = "a2a-pb"
-version = "0.2.1"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "554b021cf14a1bc3dbb68390b26d937646ccac84bb6cdafc79aad6791ffdc5b6"
+checksum = "331267ee0dafe9e24927cbeb8bea39f88d77ff80c8e17db8de382956be5344c7"
 dependencies = [
  "a2a-lf",
  "chrono",
@@ -62,9 +62,9 @@ dependencies = [
 
 [[package]]
 name = "a2a-server-lf"
-version = "0.4.1"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c4df08dff9607c4045c892b58f3824bb215262a37bce33f1ab42a72a5c9acd51"
+checksum = "197712557545e22ccfd25184808a2a16582296344998497c4360f42c146904d9"
 dependencies = [
  "a2a-lf",
  "a2a-pb",
@@ -73,13 +73,13 @@ dependencies = [
  "chrono",
  "futures",
  "hyper",
+ "percent-encoding",
  "reqwest",
  "serde",
  "serde_json",
  "tokio",
  "tokio-stream",
  "tower",
- "tower-http",
  "tracing",
  "uuid",
 ]
@@ -2544,7 +2544,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
