@@ -796,7 +796,8 @@ access:
 "#,
         )
         .expect("write");
-        std::env::remove_var("CHECK_MISSING_KEY_UNLIKELY_SET_xyz");
+        let _env = crate::test_env::lock_test_env();
+        let _api_key = crate::test_env::EnvRestore::remove("CHECK_MISSING_KEY_UNLIKELY_SET_xyz");
         let mut args = check_args(dir.path(), "demo");
         args.skip_provider = true;
         let report = run(&args).expect("check");

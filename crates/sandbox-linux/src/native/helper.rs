@@ -255,17 +255,15 @@ mod tests {
     #[test]
     fn timeout_cleanup_when_waitid_finds_no_child() {
         let mut child = spawn_sleep();
+        let pid = child.id() as libc::pid_t;
         let pidfd = pidfd_for(child.id());
-        let err = match waitid_pidfd(&pidfd, libc::WEXITED | libc::WNOHANG).expect("live wnonhang")
-        {
-            Some(_) => panic!("live child should not be reaped with WNOHANG"),
-            None => SandboxLinuxError::TimeoutCleanup {
-                reason: "helper init still alive after SIGKILL".to_string(),
-            },
-        };
-        assert!(matches!(err, SandboxLinuxError::TimeoutCleanup { .. }));
-        let _ = wait_pidfd(pidfd, Duration::ZERO);
+        let _ = unsafe { libc::kill(pid, SIGKILL) };
         let _ = child.wait();
+        let err = wait_pidfd(pidfd, Duration::ZERO).expect_err("reaped child must not return 124");
+        assert!(
+            matches!(err, SandboxLinuxError::TimeoutCleanup { .. }),
+            "{err}"
+        );
     }
 
     #[test]

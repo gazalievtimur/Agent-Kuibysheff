@@ -100,6 +100,7 @@ fn json_preview(value: &serde_json::Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agent_client_protocol::v1::schema::TextContent;
 
     #[test]
     fn maps_goal_to_end_turn() {
@@ -120,6 +121,11 @@ mod tests {
     #[test]
     fn maps_thought_chunk() {
         let update = map_agent_event(AgentEvent::Thought("plan".into()));
-        assert!(matches!(update, SessionUpdate::AgentThoughtChunk(_)));
+        match update {
+            SessionUpdate::AgentThoughtChunk(chunk) => {
+                assert_eq!(chunk.content, ContentBlock::Text(TextContent::new("plan")));
+            }
+            other => panic!("expected AgentThoughtChunk, got {other:?}"),
+        }
     }
 }

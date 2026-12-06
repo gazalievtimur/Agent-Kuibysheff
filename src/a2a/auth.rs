@@ -114,23 +114,24 @@ mod tests {
 
     #[test]
     fn from_env_reads_token() {
-        std::env::set_var("A2A_TEST_TOKEN", "  secret-value  ");
+        let _env = crate::test_env::lock_test_env();
+        let _token_var = crate::test_env::EnvRestore::set("A2A_TEST_TOKEN", "  secret-value  ");
         let token = BearerToken::from_env("A2A_TEST_TOKEN").expect("token");
         assert!(token.matches("secret-value"));
-        std::env::remove_var("A2A_TEST_TOKEN");
     }
 
     #[test]
     fn from_env_rejects_missing() {
-        std::env::remove_var("A2A_TEST_TOKEN_MISSING");
+        let _env = crate::test_env::lock_test_env();
+        let _missing = crate::test_env::EnvRestore::remove("A2A_TEST_TOKEN_MISSING");
         assert!(BearerToken::from_env("A2A_TEST_TOKEN_MISSING").is_err());
     }
 
     #[test]
     fn from_env_rejects_empty() {
-        std::env::set_var("A2A_TEST_TOKEN_EMPTY", "   ");
+        let _env = crate::test_env::lock_test_env();
+        let _empty = crate::test_env::EnvRestore::set("A2A_TEST_TOKEN_EMPTY", "   ");
         assert!(BearerToken::from_env("A2A_TEST_TOKEN_EMPTY").is_err());
-        std::env::remove_var("A2A_TEST_TOKEN_EMPTY");
     }
 
     #[tokio::test]
@@ -166,5 +167,17 @@ mod tests {
     async fn rejects_wrong_token() {
         let status = call_with_auth(Some("wrong"), BearerToken::new("secret-token")).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn rejects_wrong_token_same_length() {
+        let status = call_with_auth(Some("secret-tokEn"), BearerToken::new("secret-token")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[test]
+    fn rejects_equal_length_candidate_via_matches() {
+        let expected = BearerToken::new("secret-token");
+        assert!(!expected.matches("xxxxxxxxxxxx"));
     }
 }

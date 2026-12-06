@@ -560,7 +560,17 @@ async fn ensure_grant_dirs(root: &Path, policy: &HomeFsPolicy) -> Result<(), Hom
             if grant.components().is_empty() {
                 continue;
             }
-            seen.insert(grant.as_path());
+            // File grants (e.g. `coder_memory.md`) must not become directories —
+            // create_dir_all would block later home.write of that path.
+            let path = grant.as_path();
+            if path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.contains('.'))
+            {
+                continue;
+            }
+            seen.insert(path);
         }
         seen.into_iter().collect()
     };

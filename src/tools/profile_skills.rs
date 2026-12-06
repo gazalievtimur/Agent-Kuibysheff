@@ -270,4 +270,83 @@ mod tests {
             "{binary}"
         );
     }
+
+    #[tokio::test]
+    async fn read_skill_rejects_indexed_path_outside_skill_root() {
+        use crate::skills::package::{SkillFileEntry, SkillPackage};
+        use std::collections::BTreeMap;
+
+        let dir = tempfile::tempdir().expect("temp");
+        let skill_root = dir.path().join(SKILL_PACKAGES_DIR).join("research");
+        fs::create_dir_all(&skill_root).expect("skill dir");
+        fs::write(skill_root.join(SKILL_BODY_FILE), "# Research\n").expect("body");
+        let outside = dir.path().join("secret.txt");
+        fs::write(&outside, "outside secret\n").expect("secret");
+
+        let mut packages = BTreeMap::new();
+        packages.insert(
+            "research".to_string(),
+            SkillPackage {
+                name: "research".to_string(),
+                root: skill_root,
+                body: "# Research\n".to_string(),
+                files: vec![SkillFileEntry {
+                    relative: SKILL_BODY_FILE.to_string(),
+                    canonical: outside,
+                }],
+            },
+        );
+        let library = SkillLibrary::new(packages);
+
+        let escape = library
+            .call(
+                "read_skill",
+                json!({"name": "research", "path": "skill.md"}),
+            )
+            .await
+            .expect_err("escape");
+        let message = escape.to_string();
+        assert!(message.contains("escapes the skill directory"), "{escape}");
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn read_skill_rejects_symlinked_indexed_file() {
+        use crate::skills::package::{SkillFileEntry, SkillPackage};
+        use std::collections::BTreeMap;
+
+        let dir = tempfile::tempdir().expect("temp");
+        let skill_root = dir.path().join(SKILL_PACKAGES_DIR).join("research");
+        fs::create_dir_all(&skill_root).expect("skill dir");
+        fs::write(skill_root.join(SKILL_BODY_FILE), "# Research\n").expect("body");
+        let outside = dir.path().join("secret.txt");
+        fs::write(&outside, "outside secret\n").expect("secret");
+        let link = skill_root.join("leak.txt");
+        std::os::unix::fs::symlink(&outside, &link).expect("symlink");
+
+        let mut packages = BTreeMap::new();
+        packages.insert(
+            "research".to_string(),
+            SkillPackage {
+                name: "research".to_string(),
+                root: skill_root,
+                body: "# Research\n".to_string(),
+                files: vec![SkillFileEntry {
+                    relative: "leak.txt".to_string(),
+                    canonical: link,
+                }],
+            },
+        );
+        let library = SkillLibrary::new(packages);
+
+        let symlink = library
+            .call(
+                "read_skill",
+                json!({"name": "research", "path": "leak.txt"}),
+            )
+            .await
+            .expect_err("symlink");
+        let message = symlink.to_string();
+        assert!(message.contains("must not be a symlink"), "{symlink}");
+    }
 }

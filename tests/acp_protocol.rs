@@ -1,4 +1,4 @@
-//! ACP protocol smoke test over an in-process duplex channel.
+//! Smoke test for the `agent-client-protocol` crate over an in-process duplex channel (not kbshff).
 
 use std::sync::Arc;
 
@@ -13,7 +13,7 @@ use agent_client_protocol::{Agent, Channel, Client, Error as AcpError};
 use tokio::sync::Mutex;
 
 #[tokio::test]
-async fn acp_initialize_session_prompt_roundtrip() {
+async fn agent_client_protocol_initialize_session_prompt_roundtrip() {
     let (agent_side, client_side) = Channel::duplex();
     let updates: Arc<Mutex<Vec<SessionUpdate>>> = Arc::new(Mutex::new(Vec::new()));
     let updates_client = Arc::clone(&updates);

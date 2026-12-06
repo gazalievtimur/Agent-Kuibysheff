@@ -3,6 +3,7 @@
 #![cfg(windows)]
 
 use std::collections::BTreeMap;
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -213,8 +214,20 @@ fn git_status_in_workspace_when_installed() {
 
 #[test]
 fn loopback_connect_is_denied() {
+    WindowsSandbox::probe().expect("AppContainer must be available for loopback probe");
+    // A real listener on loopback: a successful connect prints `connected` (test must fail).
+    // Isolation is either an access error (10013) or a blackhole timeout (10060).
+    // Connection refused (10061) means nothing was listening and does not count.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback listener");
+    let port = listener.local_addr().expect("listener addr").port();
+    // Keep listener alive for the sandbox connect attempt.
+    let _guard = listener;
+
     let dir = tempdir().unwrap();
-    let request = make_request(dir.path(), vec!["connect-loopback".into(), "9".into()]);
+    let request = make_request(
+        dir.path(),
+        vec!["connect-loopback".into(), port.to_string()],
+    );
     let result = WindowsSandbox::run(&request).expect("loopback probe");
     assert!(
         !result.stdout.contains("connected"),
@@ -222,5 +235,23 @@ fn loopback_connect_is_denied() {
         result.stdout,
         result.stderr
     );
-    assert_ne!(result.exit_code, Some(0));
+    assert_ne!(result.exit_code, Some(0), "stdout={}", result.stdout);
+    let stderr = result.stderr.to_ascii_lowercase();
+    assert!(
+        !stderr.contains("10061") && !stderr.contains("wsaeconnrefused"),
+        "must not be connection refused when a host listener is up; stderr={}",
+        result.stderr
+    );
+    let blocked = stderr.contains("10013")
+        || stderr.contains("wsaeacces")
+        || stderr.contains("access denied")
+        || stderr.contains("permission")
+        || stderr.contains("10060")
+        || stderr.contains("wsaetimedout")
+        || stderr.contains("timed out");
+    assert!(
+        blocked,
+        "expected loopback to be blocked while a listener is up; stderr={}",
+        result.stderr
+    );
 }

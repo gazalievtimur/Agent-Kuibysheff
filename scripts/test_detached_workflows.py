@@ -37,7 +37,12 @@ def test_aoc_detached_prepare() -> None:
         elsewhere = root / "elsewhere"
         elsewhere.mkdir()
         _copy_tree(src, dest)
-        assert not (dest.parent / "Cargo.toml").exists()
+        assert (
+            dest / "test_smoke_offline.py"
+        ).is_file(), "detached copy must include AoC smoke test"
+        assert not (
+            dest / "Cargo.toml"
+        ).exists(), "detached copy must not be the agent repo root"
         env = os.environ.copy()
         env["PYTHONPATH"] = str(dest)
         proc = subprocess.run(

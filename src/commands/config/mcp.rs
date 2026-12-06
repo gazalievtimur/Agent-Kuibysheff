@@ -80,9 +80,9 @@ pub fn run(args: &ConfigArgs, cmd: &McpCmd) -> Result<(), ConfigCmdError> {
                 cwd.clone(),
                 *timeout_ms,
             )?;
+            let view = server_view(&server);
             profile.config.mcp.push(server);
             save_profile_config(&profile.paths, &profile.config)?;
-            let view = server_view(profile.config.mcp.last().expect("just pushed"));
             emit_ok(args.format, "mcp", "add", &view)
         }
         McpCmd::Set {
@@ -313,4 +313,172 @@ fn connect_and_list(
         registry.shutdown().await;
         Ok(tools)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use crate::cli::{AgentIdentityArgs, ConfigArgs, ConfigFormat, InitArgs, McpCmd};
+    use crate::commands::init;
+    use crate::config::load_config;
+    use crate::project_paths::resolve_agent_identity;
+
+    use super::{run, server_view};
+
+    const SECRET: &str = "mcp-test-secret-value-7f3a";
+
+    fn config_args(root: &Path, agent_id: &str) -> ConfigArgs {
+        ConfigArgs {
+            identity: AgentIdentityArgs {
+                project_root: root.to_path_buf(),
+                agent: agent_id.to_string(),
+            },
+            format: ConfigFormat::Json,
+            command: crate::cli::ConfigCommand::Show,
+        }
+    }
+
+    fn init_agent(root: &tempfile::TempDir, agent_id: &str) {
+        init::run(&InitArgs {
+            agent_id: agent_id.to_string(),
+            project_root: root.path().to_path_buf(),
+            force: false,
+            interactive: false,
+        })
+        .expect("init");
+    }
+
+    #[test]
+    fn mcp_add_persists_and_emitted_view_omits_stdio_env_secret() {
+        let root = tempfile::tempdir().expect("temp");
+        let agent_id = "mcp-add-stdio";
+        init_agent(&root, agent_id);
+        let args = config_args(root.path(), agent_id);
+
+        run(
+            &args,
+            &McpCmd::Add {
+                name: "demo".to_string(),
+                command: Some("echo".to_string()),
+                args: vec!["hi".to_string()],
+                url: None,
+                env: vec![format!("TOKEN={SECRET}")],
+                headers: vec![],
+                cwd: None,
+                timeout_ms: None,
+            },
+        )
+        .expect("add");
+
+        let paths = resolve_agent_identity(root.path(), agent_id, None).expect("paths");
+        let (cfg, _) = load_config(&paths.config).expect("config");
+        let saved = cfg
+            .mcp
+            .iter()
+            .find(|s| s.name == "demo")
+            .expect("saved server");
+        match &saved.transport {
+            crate::config::McpTransport::Stdio(stdio) => {
+                assert_eq!(stdio.env.get("TOKEN").map(String::as_str), Some(SECRET));
+            }
+            other => panic!("expected stdio transport, got {other:?}"),
+        }
+
+        let json = serde_json::to_string(&server_view(saved)).expect("view json");
+        assert!(
+            !json.contains(SECRET),
+            "user-facing view must not expose env secrets: {json}"
+        );
+    }
+
+    #[test]
+    fn mcp_add_emitted_view_omits_http_header_secret() {
+        let root = tempfile::tempdir().expect("temp");
+        let agent_id = "mcp-add-http";
+        init_agent(&root, agent_id);
+        let args = config_args(root.path(), agent_id);
+
+        run(
+            &args,
+            &McpCmd::Add {
+                name: "remote".to_string(),
+                command: None,
+                args: vec![],
+                url: Some("https://example.test/mcp".to_string()),
+                env: vec![],
+                headers: vec![format!("Authorization=Bearer {SECRET}")],
+                cwd: None,
+                timeout_ms: None,
+            },
+        )
+        .expect("add");
+
+        let paths = resolve_agent_identity(root.path(), agent_id, None).expect("paths");
+        let (cfg, _) = load_config(&paths.config).expect("config");
+        let saved = cfg
+            .mcp
+            .iter()
+            .find(|s| s.name == "remote")
+            .expect("saved server");
+        let json = serde_json::to_string(&server_view(saved)).expect("view json");
+        assert!(
+            !json.contains(SECRET),
+            "user-facing view must not expose header secrets: {json}"
+        );
+    }
+
+    #[test]
+    fn mcp_add_rejects_duplicate_name() {
+        let root = tempfile::tempdir().expect("temp");
+        let agent_id = "mcp-dup";
+        init_agent(&root, agent_id);
+        let args = config_args(root.path(), agent_id);
+        let add = McpCmd::Add {
+            name: "dup".to_string(),
+            command: Some("echo".to_string()),
+            args: vec![],
+            url: None,
+            env: vec![],
+            headers: vec![],
+            cwd: None,
+            timeout_ms: None,
+        };
+        run(&args, &add).expect("first add");
+        let err = run(&args, &add).expect_err("duplicate");
+        assert!(err.to_string().contains("already exists"), "{err}");
+    }
+
+    #[test]
+    fn mcp_remove_deletes_saved_server() {
+        let root = tempfile::tempdir().expect("temp");
+        let agent_id = "mcp-rm";
+        init_agent(&root, agent_id);
+        let args = config_args(root.path(), agent_id);
+        run(
+            &args,
+            &McpCmd::Add {
+                name: "gone".to_string(),
+                command: Some("echo".to_string()),
+                args: vec![],
+                url: None,
+                env: vec![],
+                headers: vec![],
+                cwd: None,
+                timeout_ms: None,
+            },
+        )
+        .expect("add");
+        run(
+            &args,
+            &McpCmd::Remove {
+                name: "gone".to_string(),
+            },
+        )
+        .expect("remove");
+
+        let paths = resolve_agent_identity(root.path(), agent_id, None).expect("paths");
+        let (cfg, _) = load_config(&paths.config).expect("config");
+        assert!(!cfg.mcp.iter().any(|s| s.name == "gone"));
+    }
 }

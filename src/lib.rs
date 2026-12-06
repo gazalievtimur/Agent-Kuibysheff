@@ -53,6 +53,9 @@ pub(crate) mod prompt;
 pub(crate) mod settings;
 pub(crate) mod skills;
 
+#[cfg(test)]
+pub(crate) mod test_env;
+
 /// Common stable re-exports for library consumers and integration tests.
 pub mod prelude {
     pub use crate::agent::{AgentEngine, AgentEvent, AgentEventTx, AgentRunRequest, RunCancel};

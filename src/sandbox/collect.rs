@@ -58,16 +58,60 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Cursor;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+    use tokio::io::ReadBuf;
+
+    struct ChunkedReader {
+        data: Vec<u8>,
+        pos: usize,
+        chunk_size: usize,
+    }
+
+    impl ChunkedReader {
+        fn new(data: impl Into<Vec<u8>>, chunk_size: usize) -> Self {
+            Self {
+                data: data.into(),
+                pos: 0,
+                chunk_size,
+            }
+        }
+
+        fn fully_drained(&self) -> bool {
+            self.pos == self.data.len()
+        }
+    }
+
+    impl AsyncRead for ChunkedReader {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            if self.pos >= self.data.len() {
+                return Poll::Ready(Ok(()));
+            }
+            let end = (self.pos + self.chunk_size).min(self.data.len());
+            let slice = &self.data[self.pos..end];
+            buf.put_slice(slice);
+            self.pos += slice.len();
+            Poll::Ready(Ok(()))
+        }
+    }
 
     #[tokio::test]
     async fn collect_truncates_but_drains_remainder() {
         let payload = "abcdefghij";
-        let (text, truncated) = collect_utf8_bounded(Cursor::new(payload), 4)
-            .await
-            .expect("collect");
+        let mut reader = ChunkedReader::new(payload.as_bytes(), 2);
+        let (text, truncated) = collect_utf8_bounded(&mut reader, 4).await.expect("collect");
         assert_eq!(text, "abcd");
         assert!(truncated);
+        assert!(
+            reader.fully_drained(),
+            "must read past truncation cap to EOF (pos={}, len={})",
+            reader.pos,
+            reader.data.len()
+        );
     }
 
     #[test]

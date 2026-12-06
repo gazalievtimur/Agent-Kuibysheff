@@ -1,6 +1,17 @@
 import * as fs from "fs";
 import * as path from "path";
 import * as vscode from "vscode";
+import {
+  agentConfigPath,
+  agentDir,
+  agentsRoot,
+  artifactsRoot as layoutArtifactsRoot,
+  chatStarterPath as layoutChatStarterPath,
+  kuibysheffRoot,
+  runsRoot,
+  stageHome,
+  stagePromptPath as layoutStagePromptPath,
+} from "./pathLayout.mjs";
 
 export const AGENT_PROFILES = [
   { id: "1c-intake", stage: "1", home: "runs/vscode-active/stage1/home" },
@@ -11,40 +22,25 @@ export const AGENT_PROFILES = [
 
 export type AgentProfileId = (typeof AGENT_PROFILES)[number]["id"];
 
+export {
+  agentConfigPath,
+  agentDir,
+  agentsRoot,
+  kuibysheffRoot,
+  runsRoot,
+  stageHome,
+};
+
 export function getWorkspaceRoot(): string | undefined {
   return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-}
-
-export function kuibysheffRoot(workspaceRoot: string): string {
-  return path.join(workspaceRoot, ".kuibysheff");
-}
-
-export function agentsRoot(workspaceRoot: string): string {
-  return path.join(kuibysheffRoot(workspaceRoot), "protected", "agents");
-}
-
-export function agentDir(workspaceRoot: string, agentId: string): string {
-  return path.join(agentsRoot(workspaceRoot), agentId);
-}
-
-export function agentConfigPath(workspaceRoot: string, agentId: string): string {
-  return path.join(agentDir(workspaceRoot, agentId), "agent-config.yaml");
 }
 
 export function agentSettingsDir(workspaceRoot: string, agentId: string): string {
   return agentDir(workspaceRoot, agentId);
 }
 
-export function runsRoot(workspaceRoot: string): string {
-  return path.join(kuibysheffRoot(workspaceRoot), "runs", "vscode-active");
-}
-
 export function artifactsRoot(workspaceRoot: string): string {
-  return path.join(runsRoot(workspaceRoot), "artifacts");
-}
-
-export function stageHome(workspaceRoot: string, stage: string): string {
-  return path.join(runsRoot(workspaceRoot), `stage${stage}`, "home");
+  return layoutArtifactsRoot(workspaceRoot);
 }
 
 export function listAgentIds(workspaceRoot: string): string[] {
@@ -68,11 +64,11 @@ export function profileForAgent(agentId: string) {
 }
 
 export function chatStarterPath(workspaceRoot: string, stage: string): string {
-  return path.join(stageHome(workspaceRoot, stage), "CHAT_STARTER.txt");
+  return layoutChatStarterPath(workspaceRoot, stage);
 }
 
 export function stagePromptPath(workspaceRoot: string, stage: string): string {
-  return path.join(stageHome(workspaceRoot, stage), "stage_prompt.md");
+  return layoutStagePromptPath(workspaceRoot, stage);
 }
 
 export function artifactFlags(workspaceRoot: string): {

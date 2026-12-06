@@ -774,8 +774,7 @@ mod tests {
     fn decode_ndjson_accepts_lf_and_crlf() {
         let lf = br#"{"ok":true}
 "#;
-        let crlf = br#"{"ok":true}
-"#;
+        let crlf = b"{\"ok\":true}\r\n";
         assert_eq!(
             decode_ndjson_line(lf, "test").expect("lf"),
             json!({"ok": true})

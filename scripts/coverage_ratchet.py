@@ -139,6 +139,28 @@ def changed_line_coverage(
     return percent, covered, total, details
 
 
+def coverage_gate_failed(
+    *,
+    percent: float,
+    floor: Optional[float] = None,
+    vs_base_percent: Optional[float] = None,
+    tolerance: float = 0.5,
+    changed_percent: Optional[float] = None,
+    changed_total: Optional[int] = None,
+    changed_min: float = 70.0,
+) -> bool:
+    """Return True if any enabled gate fails (mirrors main() decision logic)."""
+    failed = False
+    if floor is not None and percent + 1e-9 < floor:
+        failed = True
+    if vs_base_percent is not None and percent + tolerance + 1e-9 < vs_base_percent:
+        failed = True
+    if changed_percent is not None and changed_total is not None:
+        if changed_total != 0 and changed_percent + 1e-9 < changed_min:
+            failed = True
+    return failed
+
+
 def main(argv: Optional[Iterable[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lcov", type=Path, required=True, help="Current LCOV report")
@@ -188,7 +210,11 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
     files, percent, hits, found = parse_lcov(args.lcov)
     print(f"current line coverage: {percent:.2f}% ({hits}/{found})")
 
-    failed = False
+    floor: Optional[float] = None
+    vs_base_pct: Optional[float] = None
+    ch_pct: Optional[float] = None
+    ch_total: Optional[int] = None
+    changed_details: list[str] = []
 
     if args.baseline:
         if not args.os:
@@ -201,7 +227,6 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
                 f"FAIL: coverage {percent:.2f}% is below committed floor {floor:.2f}%",
                 file=sys.stderr,
             )
-            failed = True
         else:
             print(f"ok: above committed floor ({percent:.2f}% >= {floor:.2f}%)")
 
@@ -213,6 +238,7 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
             )
         else:
             _, base_pct, base_hits, base_found = parse_lcov(args.vs_lcov)
+            vs_base_pct = base_pct
             print(
                 f"main line coverage: {base_pct:.2f}% ({base_hits}/{base_found}); "
                 f"tolerance={args.tolerance:.2f}pp"
@@ -223,7 +249,6 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
                     f"({percent:.2f}% < {base_pct:.2f}% - {args.tolerance:.2f})",
                     file=sys.stderr,
                 )
-                failed = True
             else:
                 print(
                     f"ok: within tolerance of main "
@@ -232,7 +257,7 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
 
     if args.changed_from:
         changed = git_changed_lines(args.changed_from)
-        ch_pct, ch_hit, ch_total, details = changed_line_coverage(files, changed)
+        ch_pct, ch_hit, ch_total, changed_details = changed_line_coverage(files, changed)
         print(
             f"changed-line coverage vs {args.changed_from}: "
             f"{ch_pct:.2f}% ({ch_hit}/{ch_total})"
@@ -245,19 +270,27 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
                 f"< {args.changed_min:.2f}%",
                 file=sys.stderr,
             )
-            for row in details[: args.max_uncovered_details]:
+            for row in changed_details[: args.max_uncovered_details]:
                 print(f"  {row}", file=sys.stderr)
-            if len(details) > args.max_uncovered_details:
+            if len(changed_details) > args.max_uncovered_details:
                 print(
-                    f"  ... and {len(details) - args.max_uncovered_details} more",
+                    f"  ... and {len(changed_details) - args.max_uncovered_details} more",
                     file=sys.stderr,
                 )
-            failed = True
         else:
             print(
                 f"ok: changed-line coverage {ch_pct:.2f}% >= {args.changed_min:.2f}%"
             )
 
+    failed = coverage_gate_failed(
+        percent=percent,
+        floor=floor,
+        vs_base_percent=vs_base_pct,
+        tolerance=args.tolerance,
+        changed_percent=ch_pct,
+        changed_total=ch_total,
+        changed_min=args.changed_min,
+    )
     return 1 if failed else 0
 
 

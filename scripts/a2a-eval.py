@@ -330,8 +330,11 @@ def assert_bearer(base_url: str, expect: dict[str, Any], token: str) -> list[str
         },
         headers={"Authorization": f"Bearer {token}"},
     )
-    if ok_status == want:
-        failures.append("authenticated RPC should not return the unauthenticated status")
+    want_auth = int(expect.get("rpc_with_token_status") or 200)
+    if ok_status != want_auth:
+        failures.append(
+            f"authenticated RPC expected status {want_auth}, got {ok_status}"
+        )
     return failures
 
 
@@ -351,7 +354,7 @@ def assert_send(
     failures: list[str] = []
     want_state = str(expect.get("task_state") or "completed").lower()
     got_state = task_state_name(task)
-    if want_state not in got_state:
+    if got_state != want_state:
         failures.append(f"task state expected {want_state!r}, got {got_state!r}")
     response = agent_message_text(task)
     needle = expect.get("response_contains")

@@ -60,6 +60,7 @@ fn is_invalid_handle(handle: HANDLE) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::Foundation::GetHandleInformation;
     use windows_sys::Win32::System::JobObjects::CreateJobObjectW;
 
     #[test]
@@ -70,6 +71,11 @@ mod tests {
         // SAFETY: `raw` is uniquely owned after CreateJobObjectW success.
         let owned = unsafe { OwnedHandle::from_raw(raw) };
         assert!(!owned.is_invalid());
+        let handle = owned.as_raw();
         drop(owned);
+        let mut flags = 0u32;
+        // SAFETY: `handle` is the former owned value; after drop it must no longer be open.
+        let ok = unsafe { GetHandleInformation(handle, &mut flags) };
+        assert_eq!(ok, 0, "GetHandleInformation must fail on a closed handle");
     }
 }

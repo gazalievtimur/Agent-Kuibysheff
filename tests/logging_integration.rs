@@ -2,6 +2,10 @@ use std::ffi::{OsStr, OsString};
 
 use agent_Kuibysheff::config::{LogSinkConfig, LoggingConfig};
 use agent_Kuibysheff::logging::{default_log_dir, init_tracing, Loggers, LoggingError};
+use tokio::sync::Mutex;
+
+/// Async lock so the env guard can span `.await` without blocking the runtime.
+static ENV_TEST_LOCK: Mutex<()> = Mutex::const_new(());
 
 /// Restores an environment variable to its previous value on drop.
 struct EnvRestore {
@@ -28,6 +32,7 @@ impl Drop for EnvRestore {
 
 #[tokio::test]
 async fn logging_pipeline_writes_trace_and_jsonl_files() {
+    let _env = ENV_TEST_LOCK.lock().await;
     let dir = tempfile::tempdir().expect("tempdir");
     let _log_dir = EnvRestore::set("AGENT_LOG_DIR", dir.path());
 
@@ -88,6 +93,7 @@ async fn logging_pipeline_writes_trace_and_jsonl_files() {
 
 #[test]
 fn default_log_dir_is_under_dot_agent_kuibysheff() {
+    let _env = ENV_TEST_LOCK.blocking_lock();
     let dir = tempfile::tempdir().expect("tempdir");
     let _home = EnvRestore::set("HOME", dir.path());
     let _userprofile = EnvRestore::set("USERPROFILE", dir.path());

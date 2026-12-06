@@ -9,7 +9,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from coverage_ratchet import changed_line_coverage, git_changed_lines, parse_lcov
+from collections import defaultdict
+
+from coverage_ratchet import (
+    changed_line_coverage,
+    coverage_gate_failed,
+    git_changed_lines,
+    parse_lcov,
+)
 
 
 class CoverageRatchetTests(unittest.TestCase):
@@ -39,8 +46,6 @@ end_of_record
             "src/foo.rs": {1: 1, 2: 0, 3: 1},
             "/abs/src/bar.rs": {4: 1},
         }
-        from collections import defaultdict
-
         changed = defaultdict(set)
         changed["src/foo.rs"].update({1, 2, 99})  # 99 not executable
         changed["src/bar.rs"].update({4})
@@ -64,6 +69,61 @@ end_of_record
         with patch("coverage_ratchet.subprocess.run", return_value=completed):
             changed = git_changed_lines("origin/main")
         self.assertEqual(changed["src/foo.rs"], {10})
+
+    def test_changed_lines_all_missing_from_lcov_skips_gate(self) -> None:
+        changed = defaultdict(set)
+        changed["src/only_in_diff.rs"].update({1, 2})
+        percent, covered, total, details = changed_line_coverage({}, changed)
+        self.assertEqual(total, 0)
+        self.assertEqual(covered, 0)
+        self.assertAlmostEqual(percent, 100.0)
+        self.assertTrue(all("skip" in d for d in details))
+        self.assertFalse(
+            coverage_gate_failed(
+                percent=0.0,
+                changed_percent=percent,
+                changed_total=total,
+                changed_min=70.0,
+            )
+        )
+
+    def test_coverage_gate_floor_failure(self) -> None:
+        self.assertTrue(coverage_gate_failed(percent=49.9, floor=50.0))
+        self.assertFalse(coverage_gate_failed(percent=50.0, floor=50.0))
+
+    def test_coverage_gate_vs_main_failure(self) -> None:
+        self.assertTrue(
+            coverage_gate_failed(
+                percent=80.0,
+                vs_base_percent=81.0,
+                tolerance=0.5,
+            )
+        )
+        self.assertFalse(
+            coverage_gate_failed(
+                percent=80.5,
+                vs_base_percent=81.0,
+                tolerance=0.5,
+            )
+        )
+
+    def test_coverage_gate_changed_min_failure(self) -> None:
+        self.assertTrue(
+            coverage_gate_failed(
+                percent=90.0,
+                changed_percent=65.0,
+                changed_total=10,
+                changed_min=70.0,
+            )
+        )
+        self.assertFalse(
+            coverage_gate_failed(
+                percent=90.0,
+                changed_percent=70.0,
+                changed_total=10,
+                changed_min=70.0,
+            )
+        )
 
 
 if __name__ == "__main__":
