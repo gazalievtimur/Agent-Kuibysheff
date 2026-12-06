@@ -1,26 +1,11 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
-
-/** Mirrors extensions/vscode/src/paths.ts pure path builders (no vscode import). */
-function kuibysheffRoot(workspaceRoot) {
-  return path.join(workspaceRoot, ".kuibysheff");
-}
-function agentsRoot(workspaceRoot) {
-  return path.join(kuibysheffRoot(workspaceRoot), "protected", "agents");
-}
-function agentDir(workspaceRoot, agentId) {
-  return path.join(agentsRoot(workspaceRoot), agentId);
-}
-function agentConfigPath(workspaceRoot, agentId) {
-  return path.join(agentDir(workspaceRoot, agentId), "agent-config.yaml");
-}
-function runsRoot(workspaceRoot) {
-  return path.join(kuibysheffRoot(workspaceRoot), "runs", "vscode-active");
-}
-function stageHome(workspaceRoot, stage) {
-  return path.join(runsRoot(workspaceRoot), `stage${stage}`, "home");
-}
+import {
+  agentConfigPath,
+  kuibysheffRoot,
+  stageHome,
+} from "../src/pathLayout.mjs";
 
 test("kuibysheff layout paths", () => {
   const ws = path.join("C:", "proj");

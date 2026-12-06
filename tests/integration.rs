@@ -30,6 +30,7 @@ use agent_Kuibysheff::tools::{CompositeToolExecutor, PolicyToolExecutor};
 
 struct FakeModel {
     responses: Mutex<VecDeque<ModelResponse>>,
+    calls: Mutex<Vec<Vec<ChatMessage>>>,
 }
 
 struct PricedModel {
@@ -91,7 +92,8 @@ impl ModelClient for PricedModel {
 
 #[async_trait]
 impl ModelClient for FakeModel {
-    async fn complete(&self, _messages: &[ChatMessage]) -> Result<ModelResponse, ProviderError> {
+    async fn complete(&self, messages: &[ChatMessage]) -> Result<ModelResponse, ProviderError> {
+        self.calls.lock().await.push(messages.to_vec());
         let mut guard = self.responses.lock().await;
         guard.pop_front().ok_or(ProviderError::EmptyChoices)
     }
@@ -225,6 +227,7 @@ fn prepare_fixture_exe(dir: &Path) -> std::path::PathBuf {
 #[tokio::test]
 async fn run_finishes_when_model_marks_done() {
     let model = FakeModel {
+        calls: Mutex::new(Vec::new()),
         responses: Mutex::new(VecDeque::from(vec![ModelResponse {
             content: r#"{"done":true,"thought":"done","tool_calls":[],"result":"task completed"}"#
                 .to_string(),
@@ -331,6 +334,7 @@ async fn max_cost_stops_after_charged_request() {
 #[tokio::test]
 async fn engine_emits_thought_message_and_tool_events() {
     let model = FakeModel {
+        calls: Mutex::new(Vec::new()),
         responses: Mutex::new(VecDeque::from(vec![
             ModelResponse {
                 content: r#"{"done":false,"thought":"call echo","tool_calls":[{"server":"local","tool":"echo","arguments":{"x":1}}],"result":null}"#
@@ -405,6 +409,7 @@ async fn engine_emits_thought_message_and_tool_events() {
 #[tokio::test]
 async fn run_stops_on_iteration_limit() {
     let model = FakeModel {
+        calls: Mutex::new(Vec::new()),
         responses: Mutex::new(VecDeque::from(vec![
             ModelResponse {
                 content: r#"{"done":false,"thought":"step1","tool_calls":[],"result":null}"#
@@ -448,6 +453,7 @@ async fn run_stops_on_iteration_limit() {
 #[tokio::test]
 async fn run_stops_on_max_tokens_limit() {
     let model = FakeModel {
+        calls: Mutex::new(Vec::new()),
         responses: Mutex::new(VecDeque::from(vec![ModelResponse {
             content: r#"{"done":false,"thought":"step1","tool_calls":[],"result":null}"#
                 .to_string(),
@@ -481,6 +487,7 @@ async fn run_stops_on_max_tokens_limit() {
 #[tokio::test]
 async fn model_can_write_an_artifact_inside_home() {
     let model = FakeModel {
+        calls: Mutex::new(Vec::new()),
         responses: Mutex::new(VecDeque::from(vec![
             ModelResponse {
                 content: r#"{"done":false,"thought":"write","tool_calls":[{"server":"home","tool":"write","arguments":{"path":"out/result.txt","content":"ready"}}],"result":null}"#.to_string(),
@@ -520,7 +527,8 @@ async fn model_can_write_an_artifact_inside_home() {
 
 #[tokio::test]
 async fn denied_tool_is_returned_as_tool_result_error() {
-    let model = FakeModel {
+    let model = Arc::new(FakeModel {
+        calls: Mutex::new(Vec::new()),
         responses: Mutex::new(VecDeque::from(vec![
             ModelResponse {
                 content: r#"{"done":false,"thought":"try denied","tool_calls":[{"server":"home","tool":"write","arguments":{"path":"out/x.txt","content":"no"}}],"result":null}"#.to_string(),
@@ -532,11 +540,11 @@ async fn denied_tool_is_returned_as_tool_result_error() {
                 usage: TokenUsage::default(),
             },
         ])),
-    };
+    });
     let dir = tempfile::tempdir().expect("temp dir");
     let composite = make_legacy_tools(dir.path()).await;
     let tools = policy_executor_for(composite, &ResolvedAccessPolicy::legacy(), &["home.read"]);
-    let engine = AgentEngine::new(Arc::new(model), tools, Loggers::default());
+    let engine = AgentEngine::new(model.clone(), tools, Loggers::default());
 
     let output = engine
         .run(request(
@@ -553,6 +561,17 @@ async fn denied_tool_is_returned_as_tool_result_error() {
     assert_eq!(output.stop_reason, StopReason::GoalReached);
     assert!(!dir.path().join("out/x.txt").exists());
     assert_eq!(output.result, "denied visible");
+
+    let calls = model.calls.lock().await;
+    assert_eq!(calls.len(), 2, "expected two model rounds");
+    let second_round = calls[1]
+        .iter()
+        .map(|m| m.content.as_ref())
+        .collect::<String>();
+    assert!(
+        second_round.contains("home.write") && second_round.contains("denied"),
+        "model must see the policy denial in tool_result: {second_round}"
+    );
 }
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -577,7 +596,8 @@ async fn model_can_home_run_via_native_sandbox() {
     let local_exe = prepare_fixture_exe(dir.path());
     let home_policy = home_policy_with_program("fixture", &local_exe);
 
-    let model = FakeModel {
+    let model = Arc::new(FakeModel {
+        calls: Mutex::new(Vec::new()),
         responses: Mutex::new(VecDeque::from(vec![
             ModelResponse {
                 content: r#"{"done":false,"thought":"run","tool_calls":[{"server":"home","tool":"run","arguments":{"program":"fixture","args":["echo","hello-agent-e2e"],"timeout_ms":15000}}],"result":null}"#.to_string(),
@@ -589,7 +609,7 @@ async fn model_can_home_run_via_native_sandbox() {
                 usage: TokenUsage::default(),
             },
         ])),
-    };
+    });
 
     let composite = make_tools_with_runner(dir.path(), home_policy, runner).await;
 
@@ -617,7 +637,7 @@ async fn model_can_home_run_via_native_sandbox() {
     };
     let access = resolve_access_policy(Some(&access_cfg), dir.path()).expect("access policy");
     let tools = policy_executor_for(composite, &access, &["home.run"]);
-    let engine = AgentEngine::new(Arc::new(model), tools, Loggers::default());
+    let engine = AgentEngine::new(model.clone(), tools, Loggers::default());
 
     let output = engine
         .run(request(
@@ -633,11 +653,23 @@ async fn model_can_home_run_via_native_sandbox() {
 
     assert_eq!(output.stop_reason, StopReason::GoalReached);
     assert_eq!(output.result, "ran ok");
+
+    let calls = model.calls.lock().await;
+    assert_eq!(calls.len(), 2, "expected two model rounds");
+    let second_round = calls[1]
+        .iter()
+        .map(|m| m.content.as_ref())
+        .collect::<String>();
+    assert!(
+        second_round.contains("hello-agent-e2e"),
+        "model must see sandbox stdout in tool_result before the final reply: {second_round}"
+    );
 }
 
 #[tokio::test]
 async fn run_retries_after_invalid_model_json() {
     let model = FakeModel {
+        calls: Mutex::new(Vec::new()),
         responses: Mutex::new(VecDeque::from(vec![
             ModelResponse {
                 content: "Here is my answer in prose, not JSON.".to_string(),
@@ -672,6 +704,7 @@ async fn run_retries_after_invalid_model_json() {
 #[tokio::test]
 async fn run_saves_full_chat_history_when_enabled() {
     let model = FakeModel {
+        calls: Mutex::new(Vec::new()),
         responses: Mutex::new(VecDeque::from(vec![ModelResponse {
             content: r#"{"done":true,"thought":"done","tool_calls":[],"result":"saved"}"#
                 .to_string(),
@@ -730,6 +763,7 @@ async fn run_can_continue_from_saved_chat_history() {
     .expect("loggers");
 
     let first = FakeModel {
+        calls: Mutex::new(Vec::new()),
         responses: Mutex::new(VecDeque::from(vec![ModelResponse {
             content: r#"{"done":false,"thought":"mid","tool_calls":[],"result":null}"#.to_string(),
             usage: TokenUsage {
@@ -759,6 +793,7 @@ async fn run_can_continue_from_saved_chat_history() {
         serde_json::from_value(record["messages"].clone()).expect("messages");
 
     let second = FakeModel {
+        calls: Mutex::new(Vec::new()),
         responses: Mutex::new(VecDeque::from(vec![ModelResponse {
             content: r#"{"done":true,"thought":"ok","tool_calls":[],"result":"continued"}"#
                 .to_string(),

@@ -8,22 +8,22 @@ use std::path::PathBuf;
 use std::time::Duration;
 use tempfile::tempdir;
 
-fn require_python_runtime() -> Option<(PathBuf, PathBuf)> {
+fn python_runtime() -> (PathBuf, PathBuf) {
     let py =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../local/aoc-sandbox-runtime/python");
     let exe = py.join("python.exe");
-    if !exe.is_file() {
-        eprintln!("skip: staged python missing at {}", exe.display());
-        return None;
-    }
-    Some((py, exe))
+    assert!(
+        exe.is_file(),
+        "staged python required at {} (run with --ignored when present)",
+        exe.display()
+    );
+    (py, exe)
 }
 
 #[test]
+#[ignore = "needs local/aoc-sandbox-runtime python"]
 fn python_under_runtime_root_runs() {
-    let Some((py, exe)) = require_python_runtime() else {
-        return;
-    };
+    let (py, exe) = python_runtime();
     let dir = tempdir().unwrap();
     std::fs::write(dir.path().join("solution.py"), "print(41+1)\n").unwrap();
     WindowsSandbox::probe().expect("probe");

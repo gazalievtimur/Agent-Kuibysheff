@@ -1232,4 +1232,37 @@ rules:
             "0.00000894"
         );
     }
+
+    #[test]
+    fn limit_hit_when_priced_total_reaches_max_cost() {
+        let limit = Money::parse("1.00", "USD").expect("limit");
+        let mut tracker = RunCostTracker::new("USD", Some(limit)).expect("tracker");
+        tracker.record(
+            1,
+            &attempt(),
+            CostResolution::Priced {
+                money: Money::parse("0.60", "USD").expect("first"),
+                source: "fixture".to_string(),
+                precision: CostPrecision::Actual,
+                pricing_version: None,
+                line_items: Vec::new(),
+            },
+        );
+        assert!(!tracker.limit_hit());
+        tracker.record(
+            2,
+            &attempt(),
+            CostResolution::Priced {
+                money: Money::parse("0.40", "USD").expect("second"),
+                source: "fixture".to_string(),
+                precision: CostPrecision::Actual,
+                pricing_version: None,
+                line_items: Vec::new(),
+            },
+        );
+        assert!(tracker.limit_hit());
+        let report = tracker.report();
+        assert_eq!(report.budget_status, BudgetStatus::LimitReached);
+        assert_eq!(report.status, CostReportStatus::Complete);
+    }
 }

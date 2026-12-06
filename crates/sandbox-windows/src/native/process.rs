@@ -992,9 +992,32 @@ mod tests {
         std::fs::create_dir_all(product.path().join("cmd")).expect("cmd");
         let dirs = toolchain_bin_dirs(product.path());
         let joined = join_path_env(&dirs);
-        assert!(joined.contains("mingw64"));
-        assert!(joined.contains("cmd"));
-        assert!(!joined.contains("not-a-bin"));
+        let parts: Vec<&str> = joined.split(';').collect();
+        assert_eq!(
+            parts.len(),
+            dirs.len(),
+            "joined PATH parts: {parts:?} dirs: {dirs:?}"
+        );
+        for (part, dir) in parts.iter().zip(dirs.iter()) {
+            assert_eq!(PathBuf::from(*part), *dir);
+        }
+        assert_eq!(dirs.len(), 2, "expected cmd and mingw64/bin only: {dirs:?}");
+        for dir in &dirs {
+            assert!(dir.starts_with(product.path()));
+            assert!(dir.is_dir());
+        }
+        if let Ok(host_path) = std::env::var("PATH") {
+            for entry in host_path.split(';').filter(|part| !part.is_empty()) {
+                let host = PathBuf::from(entry);
+                if dirs.iter().any(|dir| dir == &host) {
+                    continue;
+                }
+                assert!(
+                    !joined.contains(entry),
+                    "host PATH entry must not leak into toolchain PATH: {entry}"
+                );
+            }
+        }
         let with_system = {
             let mut all = dirs;
             all.push(PathBuf::from(r"C:\Windows\System32"));

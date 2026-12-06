@@ -321,7 +321,7 @@ mod tests {
     #[test]
     fn extract_prompt_text_whitespace_only_trims_empty() {
         let blocks = vec![ContentBlock::Text(TextContent::new("  \n\t  "))];
-        assert!(extract_prompt_text(&blocks).trim().is_empty());
+        assert_eq!(extract_prompt_text(&blocks), "  \n\t  ");
     }
 
     #[test]

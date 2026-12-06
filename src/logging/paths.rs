@@ -133,9 +133,10 @@ mod tests {
 
     #[test]
     fn default_log_dir_uses_home_subdirectory() {
+        let _env = crate::test_env::lock_test_env();
         let dir = tempfile::tempdir().expect("tempdir");
-        std::env::set_var("HOME", dir.path());
-        std::env::set_var("USERPROFILE", dir.path());
+        let _home = crate::test_env::EnvRestore::set("HOME", dir.path());
+        let _userprofile = crate::test_env::EnvRestore::set("USERPROFILE", dir.path());
 
         let log_dir = default_log_dir().expect("default log dir");
         assert_eq!(log_dir, dir.path().join(".agent-kuibysheff/logs"));

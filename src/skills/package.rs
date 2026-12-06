@@ -866,6 +866,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn rejects_symlink_runtime_skills_root_when_the_os_allows_links() {
         let project = tempfile::tempdir().expect("temp");
         let settings = profile_settings(project.path(), "demo");
@@ -876,9 +877,7 @@ mod tests {
         if let Some(parent) = runtime.parent() {
             fs::create_dir_all(parent).expect("runtime parent");
         }
-        if !create_symlink_dir(&real, &runtime) {
-            return;
-        }
+        create_symlink_dir(&real, &runtime).expect("symlink dir");
         let err = load_skill_packages(&settings).expect_err("symlink root");
         assert!(err.to_string().contains("symlink"), "{err}");
     }
@@ -899,20 +898,9 @@ mod tests {
         );
     }
 
-    fn create_symlink_dir(target: &Path, link: &Path) -> bool {
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(target, link).is_ok()
-        }
-        #[cfg(windows)]
-        {
-            std::os::windows::fs::symlink_dir(target, link).is_ok()
-        }
-        #[cfg(not(any(unix, windows)))]
-        {
-            let _ = (target, link);
-            false
-        }
+    #[cfg(unix)]
+    fn create_symlink_dir(target: &Path, link: &Path) -> std::io::Result<()> {
+        std::os::unix::fs::symlink(target, link)
     }
 
     #[test]
@@ -924,6 +912,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn rejects_symlink_inside_skill_folder_when_the_os_allows_links() {
         let dir = tempfile::tempdir().expect("temp");
         let skill = dir.path().join(SKILL_PACKAGES_DIR).join("research");
@@ -932,28 +921,14 @@ mod tests {
         let target = dir.path().join("secret.txt");
         fs::write(&target, "secret").expect("secret");
         let link = skill.join("leak.txt");
-        let created = create_symlink_file(&target, &link);
-        if !created {
-            return;
-        }
+        create_symlink_file(&target, &link).expect("symlink file");
         let err = load_skill_packages(dir.path()).expect_err("symlink");
         assert!(err.to_string().contains("symlink"), "{err}");
     }
 
-    fn create_symlink_file(target: &Path, link: &Path) -> bool {
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(target, link).is_ok()
-        }
-        #[cfg(windows)]
-        {
-            std::os::windows::fs::symlink_file(target, link).is_ok()
-        }
-        #[cfg(not(any(unix, windows)))]
-        {
-            let _ = (target, link);
-            false
-        }
+    #[cfg(unix)]
+    fn create_symlink_file(target: &Path, link: &Path) -> std::io::Result<()> {
+        std::os::unix::fs::symlink(target, link)
     }
 
     #[test]
@@ -1027,16 +1002,29 @@ mod tests {
         assert!(validate_relative_skill_path("scripts/example.py").is_ok());
 
         let dir = tempfile::tempdir().expect("temp");
+        const PARENT_SECRET: &str = "parent skill secret\n";
+        fs::write(dir.path().join(SKILL_BODY_FILE), PARENT_SECRET).expect("parent skill.md");
         let err = write_body(dir.path(), "research", " \n").expect_err("empty");
         assert!(err.to_string().contains("empty"), "{err}");
         assert!(read_body(dir.path(), "research")
             .expect("missing")
             .is_none());
-        assert!(read_body(dir.path(), "..").expect("unsafe").is_none());
+        assert!(
+            read_body(dir.path(), "..").expect("unsafe").is_none(),
+            "must not read parent via `..`"
+        );
         assert!(list_package_files(dir.path(), "..")
             .expect("unsafe")
             .is_empty());
         assert!(remove_package_dir(dir.path(), "..").is_ok());
+        assert!(
+            dir.path().join(SKILL_BODY_FILE).is_file(),
+            "`..` must not delete skill.md above the skills root"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join(SKILL_BODY_FILE)).expect("parent body"),
+            PARENT_SECRET
+        );
 
         fs::write(dir.path().join(SKILL_PACKAGES_DIR), "not a dir").expect("file");
         let err = load_skill_packages(dir.path()).expect_err("not a dir");

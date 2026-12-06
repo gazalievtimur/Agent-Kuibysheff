@@ -29,82 +29,89 @@ pub fn run(args: &ConfigArgs, cmd: &ToolsCmd) -> Result<(), ConfigCmdError> {
     match cmd {
         ToolsCmd::Effective { connect } => {
             let profile = load_profile(&args.identity)?;
-            let catalog = parse_skills(&profile.settings)?;
-            let skill_tools: BTreeSet<String> = catalog.allowed_tool_set().into_iter().collect();
-
-            let access_builtins: BTreeSet<String> = profile
-                .access
-                .allowed_builtins()
-                .iter()
-                .map(|t| t.qualified())
-                .collect();
-
-            let builtin_names: HashSet<&str> = known_builtins().collect();
-            let mut effective_builtins: Vec<String> = skill_tools
-                .iter()
-                .filter(|t| builtin_names.contains(t.as_str()) && access_builtins.contains(*t))
-                .cloned()
-                .collect();
-            effective_builtins.sort();
-
-            let mcp_from_skills: Vec<String> = skill_tools
-                .iter()
-                .filter(|t| !builtin_names.contains(t.as_str()))
-                .cloned()
-                .collect();
-
-            let (effective_mcp, configured_not_probed, discovered) = if *connect {
-                let discovered = if profile.config.mcp.is_empty() {
-                    Vec::new()
-                } else {
-                    connect_discovered(
-                        &profile.config.mcp,
-                        &profile.paths.project_root,
-                        &profile.paths.agent_id,
-                    )?
-                };
-                let discovered_set: HashSet<_> = discovered.iter().cloned().collect();
-                let mut effective: Vec<String> = mcp_from_skills
-                    .iter()
-                    .filter(|t| discovered_set.contains(*t))
-                    .cloned()
-                    .collect();
-                effective.sort();
-                (effective, Vec::new(), Some(discovered))
-            } else {
-                let mut not_probed = mcp_from_skills;
-                not_probed.sort();
-                (Vec::new(), not_probed, None)
-            };
-
-            let mut effective = effective_builtins.clone();
-            effective.extend(effective_mcp);
-            if !profile.settings.skill_packages.is_empty() {
-                effective.push("profile.list_skill".to_string());
-                effective.push("profile.read_skill".to_string());
-                effective_builtins.push("profile.list_skill".to_string());
-                effective_builtins.push("profile.read_skill".to_string());
-            }
-            for name in ["agent.list_tools", "agent.describe_tool", "agent.guide"] {
-                effective.push(name.to_string());
-                effective_builtins.push(name.to_string());
-            }
-            effective.sort();
-            effective.dedup();
-            effective_builtins.sort();
-            effective_builtins.dedup();
-
-            let data = EffectiveTools {
-                effective,
-                builtins: effective_builtins,
-                skill_tools: skill_tools.into_iter().collect(),
-                configured_not_probed,
-                discovered_mcp: discovered,
-                connected: *connect,
-            };
+            let data = effective_tools(&profile, *connect)?;
             emit_ok(args.format, "tools", "effective", &data)
         }
     }
+}
+
+fn effective_tools(
+    profile: &super::common::LoadedProfile,
+    connect: bool,
+) -> Result<EffectiveTools, ConfigCmdError> {
+    let catalog = parse_skills(&profile.settings)?;
+    let skill_tools: BTreeSet<String> = catalog.allowed_tool_set().into_iter().collect();
+
+    let access_builtins: BTreeSet<String> = profile
+        .access
+        .allowed_builtins()
+        .iter()
+        .map(|t| t.qualified())
+        .collect();
+
+    let builtin_names: HashSet<&str> = known_builtins().collect();
+    let mut effective_builtins: Vec<String> = skill_tools
+        .iter()
+        .filter(|t| builtin_names.contains(t.as_str()) && access_builtins.contains(*t))
+        .cloned()
+        .collect();
+    effective_builtins.sort();
+
+    let mcp_from_skills: Vec<String> = skill_tools
+        .iter()
+        .filter(|t| !builtin_names.contains(t.as_str()))
+        .cloned()
+        .collect();
+
+    let (effective_mcp, configured_not_probed, discovered) = if connect {
+        let discovered = if profile.config.mcp.is_empty() {
+            Vec::new()
+        } else {
+            connect_discovered(
+                &profile.config.mcp,
+                &profile.paths.project_root,
+                &profile.paths.agent_id,
+            )?
+        };
+        let discovered_set: HashSet<_> = discovered.iter().cloned().collect();
+        let mut effective: Vec<String> = mcp_from_skills
+            .iter()
+            .filter(|t| discovered_set.contains(*t))
+            .cloned()
+            .collect();
+        effective.sort();
+        (effective, Vec::new(), Some(discovered))
+    } else {
+        let mut not_probed = mcp_from_skills;
+        not_probed.sort();
+        (Vec::new(), not_probed, None)
+    };
+
+    let mut effective = effective_builtins.clone();
+    effective.extend(effective_mcp);
+    if !profile.settings.skill_packages.is_empty() {
+        effective.push("profile.list_skill".to_string());
+        effective.push("profile.read_skill".to_string());
+        effective_builtins.push("profile.list_skill".to_string());
+        effective_builtins.push("profile.read_skill".to_string());
+    }
+    for name in ["agent.list_tools", "agent.describe_tool", "agent.guide"] {
+        effective.push(name.to_string());
+        effective_builtins.push(name.to_string());
+    }
+    effective.sort();
+    effective.dedup();
+    effective_builtins.sort();
+    effective_builtins.dedup();
+
+    Ok(EffectiveTools {
+        effective,
+        builtins: effective_builtins,
+        skill_tools: skill_tools.into_iter().collect(),
+        configured_not_probed,
+        discovered_mcp: discovered,
+        connected: connect,
+    })
 }
 
 fn connect_discovered(
@@ -160,6 +167,17 @@ mod tests {
             format: ConfigFormat::Json,
             command: ConfigCommand::Show,
         };
-        run(&args, &ToolsCmd::Effective { connect: false }).expect("effective");
+        let profile = load_profile(&args.identity).expect("profile");
+        let data = effective_tools(&profile, false).expect("effective");
+        assert!(
+            data.effective.iter().any(|t| t == "profile.read_skill"),
+            "effective: {:?}",
+            data.effective
+        );
+        assert!(
+            data.builtins.iter().any(|t| t == "profile.read_skill"),
+            "builtins: {:?}",
+            data.builtins
+        );
     }
 }

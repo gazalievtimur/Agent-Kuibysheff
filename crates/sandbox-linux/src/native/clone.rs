@@ -2,6 +2,7 @@
 
 use std::mem;
 use std::ptr;
+use std::time::{Duration, Instant};
 
 use libc::{c_int, c_long, c_void, pid_t, SIGCHLD, SIGKILL};
 
@@ -101,10 +102,27 @@ where
 /// Kills and best-effort reaps a clone3 child that was created without a pidfd.
 fn clone3_missing_pidfd(child_pid: pid_t) -> SandboxLinuxError {
     // SAFETY: clone3 created a child but failed to return a pidfd; kill and
-    // WNOHANG-reap so the task is not left running.
+    // reap so the task is not left running.
     let _ = unsafe { libc::kill(child_pid, SIGKILL) };
-    let mut status = 0;
-    let _ = unsafe { libc::waitpid(child_pid, &mut status, libc::WNOHANG) };
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let mut status = 0;
+        // SAFETY: waitpid reaps the clone child created above.
+        let waited = unsafe { libc::waitpid(child_pid, &mut status, libc::WNOHANG) };
+        if waited == child_pid {
+            break;
+        }
+        if waited < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::ECHILD) {
+                break;
+            }
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
     SandboxLinuxError::setup(SandboxStage::Clone, "clone3 returned without a pidfd")
 }
 
@@ -112,7 +130,6 @@ fn clone3_missing_pidfd(child_pid: pid_t) -> SandboxLinuxError {
 mod tests {
     use super::*;
     use std::process::{Command, Stdio};
-    use std::time::Duration;
 
     #[test]
     fn clone3_missing_pidfd_kills_child_and_returns_setup_error() {
@@ -129,16 +146,14 @@ mod tests {
             matches!(err, SandboxLinuxError::Setup { stage: "clone", .. }),
             "{err}"
         );
-        let _ = child.try_wait();
-        std::thread::sleep(Duration::from_millis(50));
-        let waited = unsafe {
-            let mut status = 0;
-            libc::waitpid(pid, &mut status, libc::WNOHANG)
-        };
-        assert!(
-            waited == pid || waited == 0 || waited < 0,
-            "waitpid after clone3_missing_pidfd: {waited}"
-        );
-        let _ = child.wait();
+        match child.try_wait() {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                let mut status = 0;
+                let waited = unsafe { libc::waitpid(pid, &mut status, 0) };
+                assert_eq!(waited, pid, "waitpid must reap killed clone child");
+            }
+            Err(err) => panic!("try_wait after clone3_missing_pidfd: {err}"),
+        }
     }
 }

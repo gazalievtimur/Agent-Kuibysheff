@@ -92,14 +92,14 @@ pub fn run(args: &ConfigArgs, cmd: &SkillCmd) -> Result<(), ConfigCmdError> {
                 )));
             }
             let allowed_tools = normalize_tools(tools)?;
-            catalog.skills.push(SkillDefinition {
+            let skill = SkillDefinition {
                 name: name.clone(),
                 policy: policy.clone(),
                 allowed_tools,
-            });
+            };
+            catalog.skills.push(skill.clone());
             save_catalog(&profile.paths.settings_dir, &catalog)?;
-            let skill = catalog.skills.last().expect("just pushed");
-            emit_ok(args.format, "skill", "add", skill)
+            emit_ok(args.format, "skill", "add", &skill)
         }
         SkillCmd::Set {
             name,
@@ -613,6 +613,16 @@ mod tests {
             },
         )
         .expect("add");
+        let settings = load_settings(&paths.settings_dir).expect("settings");
+        let catalog =
+            crate::commands::config::common::parse_skills(&settings).expect("catalog after add");
+        let notes = catalog
+            .skills
+            .iter()
+            .find(|s| s.name == "notes")
+            .expect("notes skill");
+        assert_eq!(notes.policy, "short");
+        assert_eq!(notes.allowed_tools, vec!["home.read".to_string()]);
         run(
             &args,
             &SkillCmd::Body(SkillBodyCmd::Get {

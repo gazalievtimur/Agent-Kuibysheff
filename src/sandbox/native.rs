@@ -227,10 +227,19 @@ mod windows {
                 max_processes: 1,
             };
             let req = to_launch_request(spec);
+            assert_eq!(
+                req.executable,
+                PathBuf::from("C:\\Windows\\System32\\cmd.exe")
+            );
             assert_eq!(req.argv, vec!["/c".to_string(), "echo".to_string()]);
+            assert_eq!(req.cwd, PathBuf::from("C:\\Temp"));
             assert_eq!(req.env.get("K").map(String::as_str), Some("V"));
+            assert_eq!(req.home_read, vec![PathBuf::from("C:\\r")]);
+            assert_eq!(req.home_write, vec![PathBuf::from("C:\\w")]);
+            assert_eq!(req.deadline, Duration::from_secs(3));
             assert_eq!(req.max_output_chars, 99);
             assert!(!req.allow_children);
+            assert_eq!(req.max_processes, 1);
         }
 
         #[test]

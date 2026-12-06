@@ -831,3 +831,36 @@ async fn load_resume_messages(
         .await
         .with_context(|| format!("loading chat history `{}`", canonical.display()))
 }
+
+#[cfg(test)]
+mod exit_code_tests {
+    use super::exit_code_for_run_output;
+    use crate::output::{RunOutput, StopReason};
+    use std::process::ExitCode;
+
+    fn output_with_stop(stop: StopReason) -> RunOutput {
+        RunOutput {
+            run_id: "test".into(),
+            result: String::new(),
+            usage: Default::default(),
+            stop_reason: stop,
+            logs: Default::default(),
+        }
+    }
+
+    #[test]
+    fn exit_code_for_run_output_success_unless_error_stop_reason() {
+        assert_eq!(
+            exit_code_for_run_output(&output_with_stop(StopReason::GoalReached)),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            exit_code_for_run_output(&output_with_stop(StopReason::LimitReached)),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            exit_code_for_run_output(&output_with_stop(StopReason::Error)),
+            ExitCode::FAILURE
+        );
+    }
+}

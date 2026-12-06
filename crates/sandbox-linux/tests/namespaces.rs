@@ -57,6 +57,17 @@ fn sandbox_lock() -> &'static Mutex<()> {
     LOCK.get_or_init(|| Mutex::new(()))
 }
 
+fn have_unshare_and_mount_probes() -> bool {
+    std::process::Command::new("sh")
+        .args([
+            "-c",
+            "command -v unshare >/dev/null 2>&1 && command -v mount >/dev/null 2>&1",
+        ])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
 fn require_sandbox() -> Option<MutexGuard<'static, ()>> {
     let guard = sandbox_lock()
         .lock()
@@ -293,18 +304,24 @@ fn timeout_kills_process_tree_with_allow_children() {
     };
     let dir = tempdir().unwrap();
     let marker = dir.path().join("grandchild.alive");
-    // Child + grandchild busy-loop; marker is removed only if grandchild survives.
+    // Background loop keeps the marker fresh while the grandchild is alive; a surviving
+    // orphan recreates or refreshes it after the sandbox deadline.
     let script = fixture_script(
         dir.path(),
         &format!(
             r#"
-touch '{}'
+rm -f '{marker}'
 (
-  while true; do :; done
+  while true; do
+    touch '{marker}'
+    sleep 0.03
+    rm -f '{marker}'
+    sleep 0.03
+  done
 ) &
 while true; do :; done
 "#,
-            marker.display()
+            marker = marker.display()
         ),
     );
     let mut request = base_request(dir.path().to_path_buf(), script, Vec::new());
@@ -316,11 +333,20 @@ while true; do :; done
     let result = LinuxSandbox::run(&request).expect("tree timeout run");
     assert!(result.timed_out || result.exit_code == Some(124));
     assert!(started.elapsed() < Duration::from_secs(10));
-    // Give the supervisor a moment; then ensure no orphan wrote after deadline.
     std::thread::sleep(Duration::from_millis(200));
-    let _ = std::fs::remove_file(&marker);
-    // Re-create and ensure a surviving grandchild cannot touch the host path
-    // (mount is gone with the namespace). Best-effort: deadline respected.
+    assert!(
+        !marker.exists(),
+        "grandchild.alive still present after timeout (process tree may have survived); stdout={} stderr={}",
+        result.stdout,
+        result.stderr
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        !marker.exists(),
+        "grandchild.alive reappeared (orphan still running?); stdout={} stderr={}",
+        result.stdout,
+        result.stderr
+    );
     assert!(started.elapsed() < Duration::from_secs(12));
 }
 
@@ -329,6 +355,15 @@ fn seccomp_denies_unshare_and_mount() {
     let Some(_guard) = require_sandbox() else {
         return;
     };
+    if !have_unshare_and_mount_probes() {
+        if std::env::var_os("REQUIRE_LINUX_SANDBOX").is_some() {
+            panic!(
+                "Linux sandbox CI requires unshare and mount probes but they are missing from PATH"
+            );
+        }
+        eprintln!("skip: unshare/mount probes missing from PATH");
+        return;
+    }
     let dir = tempdir().unwrap();
     // python3 is commonly available; fall back to a tiny C-less probe via /bin/sh
     // is insufficient for errno. Use `unshare`/`mount` from util-linux when present.
@@ -370,11 +405,12 @@ echo seccomp-denied
         result.stdout
     );
     assert!(
-        result.stdout.contains("seccomp-denied") || result.stdout.contains("tools-missing"),
+        result.stdout.contains("seccomp-denied"),
         "stdout={} stderr={}",
         result.stdout,
         result.stderr
     );
+    assert!(!result.stdout.contains("tools-missing"));
     assert!(!result.stdout.contains("unshare-allowed"));
     assert!(!result.stdout.contains("mount-allowed"));
 }
