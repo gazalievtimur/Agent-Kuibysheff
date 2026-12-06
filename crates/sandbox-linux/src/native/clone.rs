@@ -146,12 +146,20 @@ mod tests {
             matches!(err, SandboxLinuxError::Setup { stage: "clone", .. }),
             "{err}"
         );
+        // The helper reaps with waitpid, so this Child often sees ECHILD: the
+        // zombie is already gone. Ok(None) means the child is still running.
         match child.try_wait() {
-            Ok(Some(_)) => {}
+            Ok(Some(status)) => {
+                assert!(
+                    !status.success(),
+                    "clone3_missing_pidfd left a successful child: {status}"
+                );
+            }
+            Err(err) if err.raw_os_error() == Some(libc::ECHILD) => {}
             Ok(None) => {
-                let mut status = 0;
-                let waited = unsafe { libc::waitpid(pid, &mut status, 0) };
-                assert_eq!(waited, pid, "waitpid must reap killed clone child");
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("clone3_missing_pidfd left the child running");
             }
             Err(err) => panic!("try_wait after clone3_missing_pidfd: {err}"),
         }
