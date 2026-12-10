@@ -44,7 +44,8 @@ Supporting MCP pieces used by the probe (not studio-only):
 ## Start / rebuild
 
 ```text
-cargo build --release --bin kbshff --bin kbshff-studio
+cargo build --release -p agent_Kuibysheff --bin kbshff
+cargo build --release -p kbshff-studio --bin kbshff-studio
 kbshff-studio
 ```
 
@@ -254,7 +255,7 @@ UI has no automated browser tests; exercise manually with `kbshff-studio --open`
 Task: agent studio GUI (`kbshff-studio`)
 Doc: docs/UI.md
 Code: crates/kbshff-studio/*, ui/studio/*, operator commands in src/commands/
-Build: cargo build --bin kbshff --bin kbshff-studio
+Build: cargo build -p agent_Kuibysheff --bin kbshff && cargo build -p kbshff-studio --bin kbshff-studio
 Run: kbshff-studio --project-root <DIR>
 Test: cargo test -p kbshff-studio
 Remember: debug UI may hot-read files; API needs restart after Rust changes

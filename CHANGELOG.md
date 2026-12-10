@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Release archives now ship `kbshff-studio` next to `kbshff`, so `kbshff ui` and
   the browser console work from a prebuilt download without a local build.
+  The release workflow builds studio via `-p kbshff-studio` (workspace member).
 - Studio Chat tab: talk to a saved agent from the browser. Optional MCP servers
   no longer abort the run, and legacy profile fields still load so provider
   edits can be saved.
