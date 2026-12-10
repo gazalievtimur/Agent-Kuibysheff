@@ -21,8 +21,9 @@ Get-Content .\agent_Kuibysheff-v0.2.0-x86_64-pc-windows-msvc.zip.sha256
 sha256sum -c agent_Kuibysheff-v0.2.0-x86_64-unknown-linux-gnu.zip.sha256
 ```
 
-3. Extract the binary and place it on your `PATH`.
-4. Confirm: `kbshff --help`.
+3. Extract the binaries (`kbshff` and `kbshff-studio`) and place them on your
+   `PATH` (keep them in the same directory so `kbshff ui` can find the studio).
+4. Confirm: `kbshff --help` and `kbshff-studio --help`.
 
 Linux binaries are built on GitHub `ubuntu-latest` (currently Ubuntu 24.04)
 against that runner’s **glibc**; older distros may need a newer glibc or a
@@ -35,17 +36,18 @@ Requirements: **Rust 1.88+** (MSRV), plus platform toolchains for your OS.
 ```bash
 git clone https://github.com/gazalievtimur/Agent-Kuibysheff.git
 cd Agent-Kuibysheff
-cargo build --release --bin kbshff
+cargo build --release --bin kbshff --bin kbshff-studio
 ```
 
 The CLI binary is named **`kbshff`** (crate/package remains `agent_Kuibysheff`).
-Running `kbshff` with no arguments opens an interactive setup wizard (TTY
-required). The wizard can store the provider API key in the agent profile
-`.env` so you do not need to export it in every shell session.
+The browser console is a separate binary, **`kbshff-studio`**. Running `kbshff`
+with no arguments opens an interactive setup wizard (TTY required). The wizard
+can store the provider API key in the agent profile `.env` so you do not need to
+export it in every shell session.
 
 ## Upgrade
 
-- **Prebuilt:** replace the binary with the newer release archive; re-check
+- **Prebuilt:** replace both binaries with the newer release archive; re-check
   checksums.
 - **From source:** `git pull` and rebuild.
 - Read [CHANGELOG.md](../CHANGELOG.md) for breaking config changes (for example
@@ -56,7 +58,8 @@ is **not** overwritten by installing a new binary.
 
 ## Uninstall
 
-1. Remove the `kbshff` binary from your install location / `PATH`.
+1. Remove the `kbshff` and `kbshff-studio` binaries from your install location /
+   `PATH`.
 2. Optionally delete project data:
    - `.kuibysheff/protected/` — agent profiles and protected store;
    - `.kuibysheff/homes/`, `.kuibysheff/runs/` — run workspaces and artifacts;

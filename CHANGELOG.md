@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-10
+
+### Added
+
+- Release archives now ship `kbshff-studio` next to `kbshff`, so `kbshff ui` and
+  the browser console work from a prebuilt download without a local build.
+- Studio Chat tab: talk to a saved agent from the browser. Optional MCP servers
+  no longer abort the run, and legacy profile fields still load so provider
+  edits can be saved.
+- Safe agent-config tools: the model can help set up skills, MCP, and related
+  profile fields on disk without controlling the running process or reading
+  secrets.
+- Russian operator and integrator guide under `docs/ru/`.
+
+### Fixed
+
+- `home.write` grants for concrete files (for example `coder_memory.md`) are no
+  longer created as directories.
+- Provider and MCP HTTP transport timeouts are reported as timeouts instead of
+  generic decode errors.
+- Studio tolerates stdin `BrokenPipe` when `kbshff` exits early, and the test
+  stub matches the real CLI stdin contract.
+
+### Changed
+
+- Dependency refresh: `reqwest` 0.13, `a2a-lf` stack 0.4/0.6/0.3,
+  `agent-client-protocol` 5.6, `url` 2.5.9 (RUSTSEC-2026-0592),
+  `serde_json` 1.0.157, plus related Cargo and VS Code npm pins.
+
 ## [0.3.2] - 2026-11-16
 
 ### Added

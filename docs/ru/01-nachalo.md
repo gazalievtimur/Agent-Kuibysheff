@@ -1,6 +1,6 @@
 # Установка
 
-Скачайте архив с [GitHub Releases](https://github.com/gazalievtimur/Agent-Kuibysheff/releases) и положите `kbshff` в `PATH`.
+Скачайте архив с [GitHub Releases](https://github.com/gazalievtimur/Agent-Kuibysheff/releases) и положите `kbshff` и `kbshff-studio` в один каталог в `PATH`.
 
 Готовые архивы: Windows x86_64 и Linux x86_64. Имена: `agent_Kuibysheff-vX.Y.Z-x86_64-pc-windows-msvc.zip` и `agent_Kuibysheff-vX.Y.Z-x86_64-unknown-linux-gnu.zip`. Подставьте версию со страницы релиза. Рядом лежит `.zip.sha256`.
 
@@ -43,7 +43,7 @@ cargo build --release --bin kbshff --bin kbshff-studio
 
 Новый бинарник заменяет программу. Каталог `.kuibysheff` в проекте не меняется: там профили, рабочие папки и журналы прогонов.
 
-Удаление программы — убрать `kbshff` из `PATH`. Каталог `.kuibysheff` удаляют отдельно. Расширение VS Code снимается в редакторе. Его версия не совпадает с версией `kbshff`.
+Удаление программы — убрать `kbshff` и `kbshff-studio` из `PATH`. Каталог `.kuibysheff` удаляют отдельно. Расширение VS Code снимается в редакторе. Его версия не совпадает с версией `kbshff`.
 
 См. [docs/INSTALL.md](../INSTALL.md).
 
