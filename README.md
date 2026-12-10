@@ -40,8 +40,8 @@ Or build from source (Rust MSRV **1.88**):
 ```powershell
 git clone https://github.com/gazalievtimur/Agent-Kuibysheff.git
 cd Agent-Kuibysheff
-cargo build --release --bin kbshff
-cargo build --release --bin kbshff-studio
+cargo build --release -p agent_Kuibysheff --bin kbshff
+cargo build --release -p kbshff-studio --bin kbshff-studio
 ```
 
 Breaking changes and migration notes (including required `access` in **0.2.0**):

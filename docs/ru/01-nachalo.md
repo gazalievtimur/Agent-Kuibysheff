@@ -32,7 +32,8 @@ macOS и Linux aarch64 в релизах нет.
 ```powershell
 git clone https://github.com/gazalievtimur/Agent-Kuibysheff.git
 cd Agent-Kuibysheff
-cargo build --release --bin kbshff --bin kbshff-studio
+cargo build --release -p agent_Kuibysheff --bin kbshff
+cargo build --release -p kbshff-studio --bin kbshff-studio
 ```
 
 Файлы появятся в `target\release`. Пока `kbshff` не в `PATH`, вызывайте его полным путём или через `cargo run --bin kbshff --`.

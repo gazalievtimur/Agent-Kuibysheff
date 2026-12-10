@@ -36,7 +36,8 @@ Requirements: **Rust 1.88+** (MSRV), plus platform toolchains for your OS.
 ```bash
 git clone https://github.com/gazalievtimur/Agent-Kuibysheff.git
 cd Agent-Kuibysheff
-cargo build --release --bin kbshff --bin kbshff-studio
+cargo build --release -p agent_Kuibysheff --bin kbshff
+cargo build --release -p kbshff-studio --bin kbshff-studio
 ```
 
 The CLI binary is named **`kbshff`** (crate/package remains `agent_Kuibysheff`).

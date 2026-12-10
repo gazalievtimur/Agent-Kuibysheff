@@ -47,8 +47,9 @@ git push origin v0.2.0
 ```
 
 The [Release](../.github/workflows/release.yml) workflow builds
-`--release --locked --bin kbshff --bin kbshff-studio` on `windows-latest` and
-`ubuntu-latest`, then uploads the zips to a GitHub Release for that tag.
+`kbshff` (`-p agent_Kuibysheff`) and `kbshff-studio` (`-p kbshff-studio`) with
+`--release --locked` on `windows-latest` and `ubuntu-latest`, then uploads the
+zips to a GitHub Release for that tag.
 
 See [CHANGELOG.md](../CHANGELOG.md) for migration notes (including the 0.2.0
 required `access` policy). Install/upgrade/uninstall:
