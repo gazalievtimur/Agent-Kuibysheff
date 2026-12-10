@@ -15,7 +15,7 @@ Linux release binaries are produced on GitHub Actions `ubuntu-latest`
 (currently **Ubuntu 24.04**). Treat that runner’s **glibc** as the baseline;
 older distributions may need a newer glibc or a local from-source build.
 
-Each archive contains the `kbshff` binary. A matching
+Each archive contains the `kbshff` and `kbshff-studio` binaries. A matching
 `.zip.sha256` checksum file is attached to the release.
 
 The VS Code extension under `extensions/vscode` is versioned **independently**
@@ -26,14 +26,16 @@ PowerShell (Windows):
 ```powershell
 # After downloading and extracting the zip:
 .\kbshff.exe --help
+.\kbshff-studio.exe --help
 ```
 
 Bash (Linux):
 
 ```bash
 # After downloading and extracting the zip:
-chmod +x ./kbshff
+chmod +x ./kbshff ./kbshff-studio
 ./kbshff --help
+./kbshff-studio --help
 ```
 
 To cut a release from a commit on `main`:
@@ -45,7 +47,7 @@ git push origin v0.2.0
 ```
 
 The [Release](../.github/workflows/release.yml) workflow builds
-`--release --locked --bin kbshff` on `windows-latest` and
+`--release --locked --bin kbshff --bin kbshff-studio` on `windows-latest` and
 `ubuntu-latest`, then uploads the zips to a GitHub Release for that tag.
 
 See [CHANGELOG.md](../CHANGELOG.md) for migration notes (including the 0.2.0
