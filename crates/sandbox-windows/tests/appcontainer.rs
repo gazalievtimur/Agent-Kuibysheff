@@ -169,6 +169,11 @@ fn denies_read_outside_grant() {
 fn git_status_in_workspace_when_installed() {
     let git = PathBuf::from(r"C:\Program Files\Git\cmd\git.exe");
     if !git.is_file() {
+        assert!(
+            std::env::var_os("REQUIRE_NATIVE_SANDBOX").is_none(),
+            "Git is required for the AppContainer test at {}",
+            git.display()
+        );
         eprintln!("skip: git is not installed at {}", git.display());
         return;
     }
