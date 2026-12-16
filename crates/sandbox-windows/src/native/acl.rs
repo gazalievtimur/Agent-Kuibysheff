@@ -1449,8 +1449,8 @@ mod tests {
 
     #[test]
     fn object_only_grant_does_not_reach_children() {
-        let profile =
-            crate::native::profile::AppContainerProfile::create_unique().expect("profile");
+        // A test package SID is enough to exercise DACL changes on disk.
+        let sid = LocalSid::from_sddl("S-1-15-2-1-2-3-4-5-6-7").expect("test package SID");
         let dir = tempfile::tempdir().expect("tempdir");
         let parent = dir.path().join("parent");
         let child = parent.join("child.txt");
@@ -1460,19 +1460,19 @@ mod tests {
             super::FILE_TRAVERSE | super::FILE_READ_ATTRIBUTES | super::FILE_LIST_DIRECTORY;
         let mut journal = AclJournal::new();
         journal
-            .try_grant_object_dacl(&parent, profile.sid(), access)
+            .try_grant_object_dacl(&parent, sid.as_ptr(), access)
             .expect("grant");
         assert!(
-            acl_has_allow_sid(&parent, profile.sid(), false),
+            acl_has_allow_sid(&parent, sid.as_ptr(), false),
             "parent is missing the package ACE"
         );
         assert!(
-            !acl_has_allow_sid(&child, profile.sid(), false),
+            !acl_has_allow_sid(&child, sid.as_ptr(), false),
             "child inherited the package ACE"
         );
         drop(journal);
         assert!(
-            !acl_has_allow_sid(&parent, profile.sid(), false),
+            !acl_has_allow_sid(&parent, sid.as_ptr(), false),
             "package ACE survived restore"
         );
     }

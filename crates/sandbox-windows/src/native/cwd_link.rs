@@ -33,11 +33,14 @@ pub(crate) struct CwdJunction {
 
 impl CwdJunction {
     pub(crate) fn mount(target: &Path) -> Result<Self, SandboxWindowsError> {
+        Self::mount_under(target, &junction_parent()?)
+    }
+
+    fn mount_under(target: &Path, parent: &Path) -> Result<Self, SandboxWindowsError> {
         let target = std::fs::canonicalize(target).map_err(|err| {
             SandboxWindowsError::setup(SandboxStage::AclGrant, format!("canonicalize cwd: {err}"))
         })?;
-        let parent = junction_parent()?;
-        std::fs::create_dir_all(&parent).map_err(|err| {
+        std::fs::create_dir_all(parent).map_err(|err| {
             SandboxWindowsError::setup(
                 SandboxStage::AclGrant,
                 format!("create {}: {err}", parent.display()),
@@ -187,7 +190,9 @@ mod tests {
     #[test]
     fn junction_writes_through_and_drop_keeps_the_target() {
         let target = tempfile::tempdir().expect("target");
-        let link = CwdJunction::mount(target.path()).expect("junction");
+        let links = tempfile::tempdir().expect("junction root");
+        let link =
+            CwdJunction::mount_under(target.path(), &links.path().join("links")).expect("junction");
         let through = link.path().join("note.txt");
         std::fs::write(&through, b"hi").expect("write through junction");
         assert_eq!(
