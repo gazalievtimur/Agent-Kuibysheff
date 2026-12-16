@@ -149,31 +149,22 @@ pub enum McpCmd {
     Add {
         #[arg(long)]
         name: String,
-        #[arg(long)]
-        command: Option<String>,
-        #[arg(long = "arg", value_name = "ARG")]
-        args: Vec<String>,
-        #[arg(long)]
-        url: Option<String>,
-        #[arg(long = "env", value_name = "K=V")]
-        env: Vec<String>,
-        #[arg(long = "header", value_name = "K=V")]
-        headers: Vec<String>,
-        #[arg(long)]
-        cwd: Option<PathBuf>,
-        #[arg(long)]
-        timeout_ms: Option<u64>,
+        #[command(flatten)]
+        connection: Box<McpConnectionArgs>,
     },
     Set {
         name: String,
+        #[command(flatten)]
+        connection: Box<McpConnectionArgs>,
+        /// Remove an HTTP header (repeatable).
+        #[arg(long, value_name = "HEADER")]
+        remove_header: Vec<String>,
+        /// Remove a stdio environment variable (repeatable).
+        #[arg(long, value_name = "NAME")]
+        remove_env: Vec<String>,
+        /// Disable OAuth for the HTTP server.
         #[arg(long)]
-        command: Option<String>,
-        #[arg(long = "arg")]
-        args: Vec<String>,
-        #[arg(long)]
-        url: Option<String>,
-        #[arg(long)]
-        timeout_ms: Option<u64>,
+        clear_oauth: bool,
     },
     Remove {
         name: String,
@@ -183,6 +174,48 @@ pub enum McpCmd {
         #[arg(long)]
         server: Option<String>,
     },
+}
+
+#[derive(Debug, Default, clap::Args)]
+pub struct McpConnectionArgs {
+    #[arg(long, conflicts_with = "url")]
+    pub command: Option<String>,
+    #[arg(long = "arg", value_name = "ARG", allow_hyphen_values = true)]
+    pub args: Vec<String>,
+    #[arg(long)]
+    pub url: Option<String>,
+    #[arg(long = "env", value_name = "NAME=VALUE")]
+    pub env: Vec<String>,
+    /// Read a stdio variable from the agent's environment (repeatable).
+    #[arg(long, value_name = "NAME=VAR")]
+    pub env_from: Vec<String>,
+    #[arg(long = "header", value_name = "NAME=VALUE")]
+    pub headers: Vec<String>,
+    /// Read an HTTP header value from the agent's environment (repeatable).
+    #[arg(long, value_name = "HEADER=VAR")]
+    pub header_env: Vec<String>,
+    /// Send Authorization: Bearer using a token from this variable.
+    #[arg(long, value_name = "VAR")]
+    pub bearer_token_env: Option<String>,
+    #[arg(long)]
+    pub cwd: Option<PathBuf>,
+    #[arg(long)]
+    pub timeout_ms: Option<u64>,
+    /// Enable OAuth with server discovery and dynamic registration when available.
+    #[arg(long)]
+    pub oauth: bool,
+    #[arg(long, conflicts_with = "oauth_client_metadata_url")]
+    pub oauth_client_id: Option<String>,
+    #[arg(long)]
+    pub oauth_client_metadata_url: Option<String>,
+    #[arg(long, value_name = "VAR")]
+    pub oauth_client_secret_env: Option<String>,
+    #[arg(long, value_name = "SCOPE")]
+    pub oauth_scope: Vec<String>,
+    #[arg(long)]
+    pub oauth_redirect_port: Option<u16>,
+    #[arg(long)]
+    pub oauth_token_store: Option<PathBuf>,
 }
 
 #[derive(Debug, Subcommand)]

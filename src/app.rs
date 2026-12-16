@@ -165,11 +165,12 @@ pub fn run() -> ExitCode {
                     .map(|p| resolve_config_path_for_dotenv(&p.config, &launch_cwd))
             }
         },
-        Commands::Mcp(args) => {
-            resolve_agent_identity(&args.identity.project_root, &args.identity.agent, None)
-                .ok()
-                .map(|p| resolve_config_path_for_dotenv(&p.config, &launch_cwd))
-        }
+        Commands::Mcp(args) => args
+            .project_root
+            .as_deref()
+            .zip(args.agent.as_deref())
+            .and_then(|(root, agent)| resolve_agent_identity(root, agent, None).ok())
+            .map(|p| resolve_config_path_for_dotenv(&p.config, &launch_cwd)),
     };
     // Precedence: process env > config-dir .env > launch CWD .env
     load_dotenv_layered(resolved_config_env.as_deref());
@@ -224,7 +225,7 @@ pub fn run() -> ExitCode {
             }
         },
         Commands::Mcp(args) => match commands::mcp_probe::run(&args) {
-            Ok(()) => ExitCode::SUCCESS,
+            Ok(code) => code,
             Err(err) => {
                 eprintln!("error: {err}");
                 ExitCode::FAILURE

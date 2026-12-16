@@ -1,25 +1,38 @@
 //! Streamable HTTP MCP client (protocol version 2025-11-25).
 
+#[cfg(test)]
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, CONTENT_TYPE};
+use reqwest::header::{
+    HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE, WWW_AUTHENTICATE,
+};
 use reqwest::{Client, Method, Response, StatusCode, Url};
 use serde_json::{json, Value};
+
 use tokio::time::{timeout, Instant};
 use tracing::{debug, warn};
 
 use crate::config::McpHttpConfig;
 use crate::mcp::oauth::{apply_bearer, parse_www_authenticate, BearerChallenge, McpOAuth};
 use crate::mcp::sse::{parse_json_data, SseEvent, SseParser, Utf8StreamDecoder};
-use crate::mcp::Error;
+use crate::mcp::{connection_env, Error};
 
 pub const MCP_PROTOCOL_VERSION: &str = "2025-11-25";
 const HEADER_SESSION_ID: &str = "mcp-session-id";
 const HEADER_PROTOCOL_VERSION: &str = "mcp-protocol-version";
 const HEADER_LAST_EVENT_ID: &str = "last-event-id";
+
+pub(crate) enum HttpCheck {
+    Ready(String),
+    Rejected {
+        status: StatusCode,
+        schemes: Vec<String>,
+        bearer: Option<BearerChallenge>,
+    },
+}
 
 /// Streamable HTTP MCP transport client.
 pub struct McpHttpClient {
@@ -47,24 +60,48 @@ impl McpHttpClient {
         cfg: &McpHttpConfig,
         timeout_ms: u64,
     ) -> Result<Self, Error> {
+        let mut client = Self::new(server_name, cfg, timeout_ms, false)?;
+        client.initialize().await?;
+        Ok(client)
+    }
+
+    fn new(
+        server_name: &str,
+        cfg: &McpHttpConfig,
+        timeout_ms: u64,
+        checking: bool,
+    ) -> Result<Self, Error> {
         let endpoint = Url::parse(cfg.url.trim()).map_err(|err| Error::Protocol {
             server: server_name.to_string(),
             error: format!("invalid mcp url: {err}"),
         })?;
-        let http = Client::builder()
+        if !matches!(endpoint.scheme(), "http" | "https")
+            || !endpoint.username().is_empty()
+            || endpoint.password().is_some()
+        {
+            return Err(Error::Protocol {
+                server: server_name.to_string(),
+                error: "MCP endpoint must be an HTTP(S) URL without user info".to_string(),
+            });
+        }
+        let mut builder = Client::builder()
             .timeout(Duration::from_millis(
                 timeout_ms.saturating_mul(4).max(60_000),
             ))
-            .no_proxy()
+            .no_proxy();
+        if checking || !cfg.header_env.is_empty() || cfg.bearer_token_env.is_some() {
+            builder = builder.redirect(reqwest::redirect::Policy::none());
+        }
+        let http = builder
             .build()
             .map_err(|source| Error::http(server_name.to_string(), source))?;
-        let static_headers = build_static_headers(server_name, &cfg.headers)?;
+        let static_headers = build_static_headers(server_name, cfg)?;
         let oauth = match &cfg.auth {
             Some(auth) => Some(McpOAuth::new(server_name, endpoint.clone(), auth.clone())?),
             None => None,
         };
 
-        let mut client = Self {
+        Ok(Self {
             server_name: server_name.to_string(),
             endpoint,
             timeout: Duration::from_millis(timeout_ms),
@@ -75,9 +112,74 @@ impl McpHttpClient {
             next_id: AtomicU64::new(1),
             oauth,
             legacy_message_url: None,
-        };
-        client.initialize().await?;
-        Ok(client)
+        })
+    }
+
+    pub(crate) async fn check(
+        server_name: &str,
+        cfg: &McpHttpConfig,
+        timeout_ms: u64,
+    ) -> Result<HttpCheck, Error> {
+        let mut client = Self::new(server_name, cfg, timeout_ms, true)?;
+        let result = timeout(client.timeout, client.check_initialize()).await;
+        let _ = timeout(Duration::from_millis(500), client.shutdown()).await;
+        result.map_err(|_| Error::Timeout {
+            server: server_name.to_string(),
+            method: "initialize".to_string(),
+        })?
+    }
+
+    async fn check_initialize(&mut self) -> Result<HttpCheck, Error> {
+        let response = self
+            .post_json(&json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": initialize_params(),
+            }))
+            .await?;
+        let status = response.status();
+        if !status.is_success() {
+            let headers = response.headers();
+            let schemes = headers
+                .get_all(WWW_AUTHENTICATE)
+                .iter()
+                .filter_map(|value| value.to_str().ok()?.split_ascii_whitespace().next())
+                .filter(|scheme| {
+                    scheme
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                })
+                .map(str::to_ascii_lowercase)
+                .collect();
+            return Ok(HttpCheck::Rejected {
+                status,
+                schemes,
+                bearer: parse_www_authenticate(headers),
+            });
+        }
+        let result = self
+            .read_rpc_response(
+                response,
+                1,
+                "initialize",
+                Instant::now() + self.timeout,
+                false,
+            )
+            .await?;
+        if result
+            .get("protocolVersion")
+            .and_then(Value::as_str)
+            .is_none()
+        {
+            return Err(Error::Protocol {
+                server: self.server_name.clone(),
+                error: "initialize response has no protocol version".to_string(),
+            });
+        }
+        self.apply_initialize_result(&result)?;
+        self.notify("notifications/initialized", json!({})).await?;
+        Ok(HttpCheck::Ready(self.protocol_version.clone()))
     }
 
     /// Lists tool names via `tools/list`.
@@ -157,14 +259,7 @@ impl McpHttpClient {
     }
 
     async fn initialize(&mut self) -> Result<(), Error> {
-        let params = json!({
-            "protocolVersion": MCP_PROTOCOL_VERSION,
-            "capabilities": {},
-            "clientInfo": {
-                "name": "agent_Kuibysheff",
-                "version": "0.1.0"
-            }
-        });
+        let params = initialize_params();
 
         match self.request_once("initialize", params.clone()).await {
             Ok(result) => {
@@ -243,15 +338,14 @@ impl McpHttpClient {
                 server: self.server_name.clone(),
                 error: format!("invalid legacy endpoint URL: {err}"),
             })?;
+        if message_url.origin() != self.endpoint.origin() {
+            return Err(Error::Protocol {
+                server: self.server_name.clone(),
+                error: "legacy MCP message endpoint must use the same origin".to_string(),
+            });
+        }
         self.legacy_message_url = Some(message_url);
-        let params = json!({
-            "protocolVersion": MCP_PROTOCOL_VERSION,
-            "capabilities": {},
-            "clientInfo": {
-                "name": "agent_Kuibysheff",
-                "version": "0.1.0"
-            }
-        });
+        let params = initialize_params();
         let result = self.request_once("initialize", params).await?;
         self.apply_initialize_result(&result)?;
         self.notify("notifications/initialized", json!({})).await?;
@@ -324,6 +418,18 @@ impl McpHttpClient {
             });
         }
 
+        self.read_rpc_response(response, id, method, max_deadline, true)
+            .await
+    }
+
+    async fn read_rpc_response(
+        &mut self,
+        response: Response,
+        id: u64,
+        method: &str,
+        max_deadline: Instant,
+        resume_on_disconnect: bool,
+    ) -> Result<Value, Error> {
         if let Some(session) = response
             .headers()
             .get(HEADER_SESSION_ID)
@@ -342,7 +448,7 @@ impl McpHttpClient {
         if content_type.contains("text/event-stream") || content_type.contains("event-stream") {
             let remaining = max_deadline.saturating_duration_since(Instant::now());
             let (_events, result) = self
-                .read_sse_until(response, Some(id), remaining, true)
+                .read_sse_until(response, Some(id), remaining, resume_on_disconnect)
                 .await?;
             return result.ok_or_else(|| Error::Protocol {
                 server: self.server_name.clone(),
@@ -710,24 +816,52 @@ impl McpHttpClient {
     }
 }
 
-fn build_static_headers(
-    server: &str,
-    headers: &HashMap<String, String>,
-) -> Result<HeaderMap, Error> {
+fn initialize_params() -> Value {
+    json!({
+        "protocolVersion": MCP_PROTOCOL_VERSION,
+        "capabilities": {},
+        "clientInfo": {"name": "agent_Kuibysheff", "version": "0.1.0"}
+    })
+}
+
+fn build_static_headers(server: &str, cfg: &McpHttpConfig) -> Result<HeaderMap, Error> {
     let mut map = HeaderMap::new();
-    for (name, value) in headers {
-        let header_name =
-            HeaderName::from_bytes(name.as_bytes()).map_err(|err| Error::Protocol {
-                server: server.to_string(),
-                error: format!("invalid header name `{name}`: {err}"),
-            })?;
-        let header_value = HeaderValue::from_str(value).map_err(|err| Error::Protocol {
-            server: server.to_string(),
-            error: format!("invalid header value for `{name}`: {err}"),
-        })?;
-        map.insert(header_name, header_value);
+    for (name, value) in &cfg.headers {
+        insert_static_header(server, &mut map, name, value)?;
+    }
+    for (name, variable) in &cfg.header_env {
+        let value = connection_env(server, variable)?;
+        insert_static_header(server, &mut map, name, &value)?;
+    }
+    if let Some(variable) = &cfg.bearer_token_env {
+        let token = connection_env(server, variable)?;
+        insert_static_header(
+            server,
+            &mut map,
+            AUTHORIZATION.as_str(),
+            &format!("Bearer {token}"),
+        )?;
     }
     Ok(map)
+}
+
+fn insert_static_header(
+    server: &str,
+    map: &mut HeaderMap,
+    name: &str,
+    value: &str,
+) -> Result<(), Error> {
+    let header_name = HeaderName::from_bytes(name.as_bytes()).map_err(|err| Error::Protocol {
+        server: server.to_string(),
+        error: format!("invalid header name: {err}"),
+    })?;
+    let mut header_value = HeaderValue::from_str(value).map_err(|err| Error::Protocol {
+        server: server.to_string(),
+        error: format!("invalid header value for `{name}`: {err}"),
+    })?;
+    header_value.set_sensitive(true);
+    map.insert(header_name, header_value);
+    Ok(())
 }
 
 struct SseReadState {
@@ -779,33 +913,10 @@ impl McpHttpClient {
             url: url.to_string(),
             headers,
             auth,
+            header_env: Default::default(),
+            bearer_token_env: None,
         };
-        let endpoint = Url::parse(cfg.url.trim()).map_err(|err| Error::Protocol {
-            server: server_name.to_string(),
-            error: format!("invalid mcp url: {err}"),
-        })?;
-        let http = Client::builder()
-            .timeout(Duration::from_secs(30))
-            .no_proxy()
-            .build()
-            .map_err(|source| Error::http(server_name.to_string(), source))?;
-        let static_headers = build_static_headers(server_name, &cfg.headers)?;
-        let oauth = match cfg.auth {
-            Some(auth) => Some(McpOAuth::new(server_name, endpoint.clone(), auth)?),
-            None => None,
-        };
-        Ok(Self {
-            server_name: server_name.to_string(),
-            endpoint,
-            timeout: Duration::from_millis(timeout_ms),
-            http,
-            static_headers,
-            session_id: None,
-            protocol_version: MCP_PROTOCOL_VERSION.to_string(),
-            next_id: AtomicU64::new(1),
-            oauth,
-            legacy_message_url: None,
-        })
+        Self::new(server_name, &cfg, timeout_ms, false)
     }
 
     pub async fn initialize_for_test(&mut self) -> Result<(), Error> {

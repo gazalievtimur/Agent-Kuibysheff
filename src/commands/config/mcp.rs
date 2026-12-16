@@ -1,9 +1,11 @@
 //! `config mcp` list/get/add/set/remove/tools.
 
+use std::collections::{BTreeSet, HashMap};
+
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
-use crate::cli::{ConfigArgs, McpCmd};
+use crate::cli::{ConfigArgs, McpCmd, McpConnectionArgs};
 use crate::config::{McpHttpConfig, McpServerConfig, McpStdioConfig, McpTransport};
 use crate::mcp::stdio_client::{McpIsolationContext, McpRegistry};
 use crate::tool_api::ToolExecutor;
@@ -25,6 +27,10 @@ struct McpServerView {
     args: Option<Vec<String>>,
     url: Option<String>,
     cwd: Option<String>,
+    required: bool,
+    env_keys: BTreeSet<String>,
+    header_names: BTreeSet<String>,
+    oauth: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -54,32 +60,14 @@ pub fn run(args: &ConfigArgs, cmd: &McpCmd) -> Result<(), ConfigCmdError> {
                 .ok_or_else(|| ConfigCmdError::message(format!("MCP server `{name}` not found")))?;
             emit_ok(args.format, "mcp", "get", &server_view(server))
         }
-        McpCmd::Add {
-            name,
-            command,
-            args: cmd_args,
-            url,
-            env,
-            headers,
-            cwd,
-            timeout_ms,
-        } => {
+        McpCmd::Add { name, connection } => {
             let mut profile = load_profile(&args.identity)?;
             if profile.config.mcp.iter().any(|s| s.name == *name) {
                 return Err(ConfigCmdError::message(format!(
                     "MCP server `{name}` already exists"
                 )));
             }
-            let server = build_server(
-                name.clone(),
-                command.as_deref(),
-                cmd_args,
-                url.as_deref(),
-                env,
-                headers,
-                cwd.clone(),
-                *timeout_ms,
-            )?;
+            let server = edit_server(name, None, connection, &[], &[], false)?;
             let view = server_view(&server);
             profile.config.mcp.push(server);
             save_profile_config(&profile.paths, &profile.config)?;
@@ -87,10 +75,10 @@ pub fn run(args: &ConfigArgs, cmd: &McpCmd) -> Result<(), ConfigCmdError> {
         }
         McpCmd::Set {
             name,
-            command,
-            args: cmd_args,
-            url,
-            timeout_ms,
+            connection,
+            remove_header,
+            remove_env,
+            clear_oauth,
         } => {
             let mut profile = load_profile(&args.identity)?;
             let idx = profile
@@ -99,49 +87,13 @@ pub fn run(args: &ConfigArgs, cmd: &McpCmd) -> Result<(), ConfigCmdError> {
                 .iter()
                 .position(|s| s.name == *name)
                 .ok_or_else(|| ConfigCmdError::message(format!("MCP server `{name}` not found")))?;
-            let existing = &profile.config.mcp[idx];
-            let mut view_command = None;
-            let mut view_args = Vec::new();
-            let mut view_url = None;
-            let mut view_env = Default::default();
-            let mut view_headers = Default::default();
-            let mut view_cwd = None;
-            match &existing.transport {
-                McpTransport::Stdio(stdio) => {
-                    view_command = Some(stdio.command.clone());
-                    view_args = stdio.args.clone();
-                    view_env = stdio.env.clone();
-                    view_cwd = stdio.cwd.clone();
-                }
-                McpTransport::Http(http) => {
-                    view_url = Some(http.url.clone());
-                    view_headers = http.headers.clone();
-                }
-            }
-            if let Some(c) = command {
-                view_command = Some(c.clone());
-                view_url = None;
-            }
-            if !cmd_args.is_empty() {
-                view_args = cmd_args.clone();
-            }
-            if let Some(u) = url {
-                view_url = Some(u.clone());
-                view_command = None;
-                view_args.clear();
-                view_env.clear();
-                view_cwd = None;
-            }
-            let timeout = timeout_ms.unwrap_or(existing.timeout_ms);
-            let updated = build_server(
-                name.clone(),
-                view_command.as_deref(),
-                &view_args,
-                view_url.as_deref(),
-                &env_pairs_from_map(&view_env),
-                &env_pairs_from_map(&view_headers),
-                view_cwd,
-                Some(timeout),
+            let updated = edit_server(
+                name,
+                Some(&profile.config.mcp[idx]),
+                connection,
+                remove_header,
+                remove_env,
+                *clear_oauth,
             )?;
             profile.config.mcp[idx] = updated;
             save_profile_config(&profile.paths, &profile.config)?;
@@ -197,74 +149,218 @@ pub fn run(args: &ConfigArgs, cmd: &McpCmd) -> Result<(), ConfigCmdError> {
     }
 }
 
-fn env_pairs_from_map(map: &std::collections::HashMap<String, String>) -> Vec<String> {
-    map.iter().map(|(k, v)| format!("{k}={v}")).collect()
+fn edit_server(
+    name: &str,
+    existing: Option<&McpServerConfig>,
+    args: &McpConnectionArgs,
+    remove_header: &[String],
+    remove_env: &[String],
+    clear_oauth: bool,
+) -> Result<McpServerConfig, ConfigCmdError> {
+    let previous = existing.map(|server| &server.transport);
+    let mut transport = match (&args.command, &args.url, previous) {
+        (Some(command), None, Some(McpTransport::Stdio(config))) if !command.trim().is_empty() => {
+            let mut config = config.clone();
+            config.command.clone_from(command);
+            McpTransport::Stdio(config)
+        }
+        (Some(command), None, _) if !command.trim().is_empty() => {
+            McpTransport::Stdio(McpStdioConfig {
+                command: command.clone(),
+                args: Vec::new(),
+                env: HashMap::new(),
+                env_from: HashMap::new(),
+                cwd: None,
+            })
+        }
+        (None, Some(url), Some(McpTransport::Http(config))) if !url.trim().is_empty() => {
+            let mut config = config.clone();
+            config.set_url(url).map_err(ConfigCmdError::message)?;
+            McpTransport::Http(config)
+        }
+        (None, Some(url), _) if !url.trim().is_empty() => McpTransport::Http(McpHttpConfig {
+            url: url.clone(),
+            headers: HashMap::new(),
+            header_env: HashMap::new(),
+            bearer_token_env: None,
+            auth: None,
+        }),
+        (None, None, Some(transport)) => transport.clone(),
+        _ => {
+            return Err(ConfigCmdError::message(
+                "specify one of `--command` or `--url`",
+            ))
+        }
+    };
+
+    let oauth_requested = args.oauth
+        || args.oauth_client_id.is_some()
+        || args.oauth_client_metadata_url.is_some()
+        || args.oauth_client_secret_env.is_some()
+        || !args.oauth_scope.is_empty()
+        || args.oauth_redirect_port.is_some()
+        || args.oauth_token_store.is_some();
+    match &mut transport {
+        McpTransport::Stdio(config) => {
+            if !args.headers.is_empty()
+                || !args.header_env.is_empty()
+                || args.bearer_token_env.is_some()
+                || !remove_header.is_empty()
+                || oauth_requested
+                || clear_oauth
+            {
+                return Err(ConfigCmdError::message(
+                    "HTTP header and OAuth options require an HTTP MCP server",
+                ));
+            }
+            if !args.args.is_empty() {
+                config.args.clone_from(&args.args);
+            }
+            if args.cwd.is_some() {
+                config.cwd.clone_from(&args.cwd);
+            }
+            for key in remove_env {
+                config.env.remove(key);
+                config.env_from.remove(key);
+            }
+            for (key, value) in parse_kv_pairs(&args.env)? {
+                config.env_from.remove(key);
+                config.env.insert(key.to_string(), value.to_string());
+            }
+            for (key, variable) in parse_kv_pairs(&args.env_from)? {
+                validate_variable(key)?;
+                validate_variable(variable)?;
+                config.env.remove(key);
+                config
+                    .env_from
+                    .insert(key.to_string(), variable.to_string());
+            }
+        }
+        McpTransport::Http(config) => {
+            if !args.args.is_empty()
+                || !args.env.is_empty()
+                || !args.env_from.is_empty()
+                || args.cwd.is_some()
+                || !remove_env.is_empty()
+            {
+                return Err(ConfigCmdError::message(
+                    "stdio options require a stdio MCP server",
+                ));
+            }
+            if clear_oauth && oauth_requested {
+                return Err(ConfigCmdError::message(
+                    "`--clear-oauth` conflicts with OAuth options",
+                ));
+            }
+            for header in remove_header {
+                remove_http_header(config, header);
+            }
+            for (header, value) in parse_kv_pairs(&args.headers)? {
+                validate_header_name(header)?;
+                reqwest::header::HeaderValue::from_str(value)
+                    .map_err(|_| ConfigCmdError::message("invalid HTTP header value"))?;
+                remove_http_header(config, header);
+                config.headers.insert(header.to_string(), value.to_string());
+            }
+            for (header, variable) in parse_kv_pairs(&args.header_env)? {
+                validate_header_name(header)?;
+                validate_variable(variable)?;
+                remove_http_header(config, header);
+                config
+                    .header_env
+                    .insert(header.to_string(), variable.to_string());
+            }
+            if let Some(variable) = &args.bearer_token_env {
+                validate_variable(variable)?;
+                remove_http_header(config, "authorization");
+                config.bearer_token_env = Some(variable.clone());
+            }
+            if clear_oauth {
+                config.auth = None;
+            }
+            if oauth_requested {
+                let auth = config.auth.get_or_insert_with(Default::default);
+                if let Some(id) = &args.oauth_client_id {
+                    auth.client_id = Some(id.clone());
+                    auth.client_id_metadata_url = None;
+                }
+                if let Some(url) = &args.oauth_client_metadata_url {
+                    auth.client_id_metadata_url = Some(url.clone());
+                    auth.client_id = None;
+                }
+                if let Some(variable) = &args.oauth_client_secret_env {
+                    validate_variable(variable)?;
+                    auth.client_secret_env = Some(variable.clone());
+                }
+                if !args.oauth_scope.is_empty() {
+                    auth.scopes.clone_from(&args.oauth_scope);
+                }
+                if let Some(port) = args.oauth_redirect_port {
+                    auth.redirect_port = port;
+                }
+                if args.oauth_token_store.is_some() {
+                    auth.token_store.clone_from(&args.oauth_token_store);
+                }
+            }
+            if (oauth_requested
+                || args.bearer_token_env.is_some()
+                || !args.headers.is_empty()
+                || !args.header_env.is_empty())
+                && config.auth.is_some()
+                && (config.bearer_token_env.is_some()
+                    || config
+                        .headers
+                        .keys()
+                        .chain(config.header_env.keys())
+                        .any(|name| name.eq_ignore_ascii_case("authorization")))
+            {
+                return Err(ConfigCmdError::message(
+                    "choose OAuth or an Authorization header",
+                ));
+            }
+        }
+    }
+
+    Ok(McpServerConfig {
+        name: name.to_string(),
+        timeout_ms: args
+            .timeout_ms
+            .or(existing.map(|server| server.timeout_ms))
+            .unwrap_or_else(McpServerConfig::default_timeout_ms),
+        required: existing.is_none_or(|server| server.required),
+        transport,
+    })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_server(
-    name: String,
-    command: Option<&str>,
-    args: &[String],
-    url: Option<&str>,
-    env: &[String],
-    headers: &[String],
-    cwd: Option<std::path::PathBuf>,
-    timeout_ms: Option<u64>,
-) -> Result<McpServerConfig, ConfigCmdError> {
-    let has_command = command.is_some_and(|c| !c.trim().is_empty());
-    let has_url = url.is_some_and(|u| !u.trim().is_empty());
-    if has_command == has_url {
-        return Err(ConfigCmdError::message(
-            "MCP server requires exactly one of `--command` (stdio) or `--url` (http)",
-        ));
+fn validate_variable(variable: &str) -> Result<(), ConfigCmdError> {
+    let mut name = variable.bytes();
+    if name
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
+        && name.all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    {
+        return Ok(());
     }
-    let timeout_ms = timeout_ms.unwrap_or_else(McpServerConfig::default_timeout_ms);
-    if has_command {
-        if !headers.is_empty() {
-            return Err(ConfigCmdError::message(
-                "stdio MCP servers must not set `--header` (use `--url` for HTTP)",
-            ));
-        }
-        let env_map = parse_kv_pairs(env)?;
-        let Some(command) = command.filter(|c| !c.trim().is_empty()) else {
-            return Err(ConfigCmdError::message(
-                "MCP server requires exactly one of `--command` (stdio) or `--url` (http)",
-            ));
-        };
-        Ok(McpServerConfig {
-            name,
-            timeout_ms,
-            required: true,
-            transport: McpTransport::Stdio(McpStdioConfig {
-                command: command.to_string(),
-                args: args.to_vec(),
-                env: env_map,
-                cwd,
-            }),
-        })
-    } else {
-        if !args.is_empty() || !env.is_empty() || cwd.is_some() {
-            return Err(ConfigCmdError::message(
-                "HTTP MCP servers must not set `--arg`/`--env`/`--cwd`",
-            ));
-        }
-        let headers_map = parse_kv_pairs(headers)?;
-        let Some(url) = url.filter(|u| !u.trim().is_empty()) else {
-            return Err(ConfigCmdError::message(
-                "MCP server requires exactly one of `--command` (stdio) or `--url` (http)",
-            ));
-        };
-        Ok(McpServerConfig {
-            name,
-            timeout_ms,
-            required: true,
-            transport: McpTransport::Http(McpHttpConfig {
-                url: url.to_string(),
-                headers: headers_map,
-                auth: None,
-            }),
-        })
+    Err(ConfigCmdError::message(
+        "expected an environment variable name",
+    ))
+}
+
+fn validate_header_name(name: &str) -> Result<(), ConfigCmdError> {
+    reqwest::header::HeaderName::from_bytes(name.as_bytes())
+        .map(|_| ())
+        .map_err(|_| ConfigCmdError::message("invalid HTTP header name"))
+}
+
+fn remove_http_header(config: &mut McpHttpConfig, header: &str) {
+    config
+        .headers
+        .retain(|name, _| !name.eq_ignore_ascii_case(header));
+    config
+        .header_env
+        .retain(|name, _| !name.eq_ignore_ascii_case(header));
+    if header.eq_ignore_ascii_case("authorization") {
+        config.bearer_token_env = None;
     }
 }
 
@@ -278,6 +374,15 @@ fn server_view(server: &McpServerConfig) -> McpServerView {
             args: Some(stdio.args.clone()),
             url: None,
             cwd: stdio.cwd.as_ref().map(|p| p.display().to_string()),
+            required: server.required,
+            env_keys: stdio
+                .env
+                .keys()
+                .chain(stdio.env_from.keys())
+                .cloned()
+                .collect(),
+            header_names: BTreeSet::new(),
+            oauth: false,
         },
         McpTransport::Http(http) => McpServerView {
             name: server.name.clone(),
@@ -287,6 +392,20 @@ fn server_view(server: &McpServerConfig) -> McpServerView {
             args: None,
             url: Some(http.url.clone()),
             cwd: None,
+            required: server.required,
+            env_keys: BTreeSet::new(),
+            header_names: http
+                .headers
+                .keys()
+                .chain(http.header_env.keys())
+                .map(|name| name.to_ascii_lowercase())
+                .chain(
+                    http.bearer_token_env
+                        .iter()
+                        .map(|_| "authorization".to_string()),
+                )
+                .collect(),
+            oauth: http.auth.is_some(),
         },
     }
 }
@@ -360,13 +479,12 @@ mod tests {
             &args,
             &McpCmd::Add {
                 name: "demo".to_string(),
-                command: Some("echo".to_string()),
-                args: vec!["hi".to_string()],
-                url: None,
-                env: vec![format!("TOKEN={SECRET}")],
-                headers: vec![],
-                cwd: None,
-                timeout_ms: None,
+                connection: Box::new(crate::cli::McpConnectionArgs {
+                    command: Some("echo".to_string()),
+                    args: vec!["hi".to_string()],
+                    env: vec![format!("TOKEN={SECRET}")],
+                    ..Default::default()
+                }),
             },
         )
         .expect("add");
@@ -403,13 +521,11 @@ mod tests {
             &args,
             &McpCmd::Add {
                 name: "remote".to_string(),
-                command: None,
-                args: vec![],
-                url: Some("https://example.test/mcp".to_string()),
-                env: vec![],
-                headers: vec![format!("Authorization=Bearer {SECRET}")],
-                cwd: None,
-                timeout_ms: None,
+                connection: Box::new(crate::cli::McpConnectionArgs {
+                    url: Some("https://example.test/mcp".to_string()),
+                    headers: vec![format!("Authorization=Bearer {SECRET}")],
+                    ..Default::default()
+                }),
             },
         )
         .expect("add");
@@ -436,13 +552,10 @@ mod tests {
         let args = config_args(root.path(), agent_id);
         let add = McpCmd::Add {
             name: "dup".to_string(),
-            command: Some("echo".to_string()),
-            args: vec![],
-            url: None,
-            env: vec![],
-            headers: vec![],
-            cwd: None,
-            timeout_ms: None,
+            connection: Box::new(crate::cli::McpConnectionArgs {
+                command: Some("echo".to_string()),
+                ..Default::default()
+            }),
         };
         run(&args, &add).expect("first add");
         let err = run(&args, &add).expect_err("duplicate");
@@ -459,13 +572,10 @@ mod tests {
             &args,
             &McpCmd::Add {
                 name: "gone".to_string(),
-                command: Some("echo".to_string()),
-                args: vec![],
-                url: None,
-                env: vec![],
-                headers: vec![],
-                cwd: None,
-                timeout_ms: None,
+                connection: Box::new(crate::cli::McpConnectionArgs {
+                    command: Some("echo".to_string()),
+                    ..Default::default()
+                }),
             },
         )
         .expect("add");

@@ -168,6 +168,27 @@ fn restore_mcp_secrets(
             }
         }
         McpTransport::Http(http) => {
+            if let Some(url) = obj.get("url").and_then(Value::as_str) {
+                let keep_headers = obj
+                    .get("headers")
+                    .and_then(Value::as_object)
+                    .is_some_and(|headers| headers.values().any(is_set_marker));
+                let keep_auth = obj.get("auth").is_some_and(is_set_marker);
+                let keep_header_env = obj
+                    .get("header_env")
+                    .and_then(Value::as_object)
+                    .is_some_and(|headers| {
+                        headers.iter().any(|(name, variable)| {
+                            http.header_env.get(name).map(String::as_str) == variable.as_str()
+                        })
+                    });
+                let keep_bearer_env = http.bearer_token_env.as_deref().is_some_and(|variable| {
+                    obj.get("bearer_token_env").and_then(Value::as_str) == Some(variable)
+                });
+                if keep_headers || keep_auth || keep_header_env || keep_bearer_env {
+                    http.clone().set_url(url)?;
+                }
+            }
             if let Some(headers_val) = obj.get_mut("headers") {
                 restore_string_map(headers_val, &http.headers)?;
             }
@@ -272,6 +293,7 @@ mod tests {
                         args: vec![],
                         env,
                         cwd: None,
+                        env_from: Default::default(),
                     }),
                 },
                 McpServerConfig {
@@ -289,6 +311,8 @@ mod tests {
                             redirect_port: 0,
                             token_store: Some(PathBuf::from("tokens.json")),
                         }),
+                        header_env: Default::default(),
+                        bearer_token_env: None,
                     }),
                 },
             ],

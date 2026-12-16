@@ -1,6 +1,5 @@
 //! Shared load/save helpers for `config` commands.
 
-use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -35,8 +34,8 @@ pub enum CommonError {
     Settings(#[from] SettingsError),
     #[error(transparent)]
     Skills(#[from] SkillsError),
-    #[error("invalid key=value `{0}` (expected KEY=VALUE)")]
-    InvalidKeyValue(String),
+    #[error("expected a non-empty name in NAME=VALUE")]
+    InvalidKeyValue,
     #[error("failed to read `{path}`: {source}")]
     ReadFile {
         path: String,
@@ -94,23 +93,20 @@ pub fn parse_skills(settings: &AgentSettings) -> Result<SkillsCatalog, CommonErr
     )?)
 }
 
-/// Parse `KEY=VALUE` pairs into a map (later entries win).
+/// Parse `KEY=VALUE` pairs in command-line order.
 ///
 /// # Errors
 ///
-/// Returns [`CommonError::InvalidKeyValue`] when an entry lacks `=`.
-pub fn parse_kv_pairs(pairs: &[String]) -> Result<HashMap<String, String>, CommonError> {
-    let mut map = HashMap::with_capacity(pairs.len());
-    for raw in pairs {
-        let Some((key, value)) = raw.split_once('=') else {
-            return Err(CommonError::InvalidKeyValue(raw.clone()));
-        };
-        if key.is_empty() {
-            return Err(CommonError::InvalidKeyValue(raw.clone()));
-        }
-        map.insert(key.to_string(), value.to_string());
-    }
-    Ok(map)
+/// Returns [`CommonError::InvalidKeyValue`] when an entry lacks a name or `=`.
+pub fn parse_kv_pairs(pairs: &[String]) -> Result<Vec<(&str, &str)>, CommonError> {
+    pairs
+        .iter()
+        .map(|raw| {
+            raw.split_once('=')
+                .filter(|(key, _)| !key.trim().is_empty())
+                .ok_or(CommonError::InvalidKeyValue)
+        })
+        .collect()
 }
 
 /// Read a file after rejecting symlinks.

@@ -709,6 +709,7 @@ fn build_mcp_add(args: &McpAddArgs) -> Result<McpServerConfig, ToolError> {
                 args: args.args.clone().unwrap_or_default(),
                 env: HashMap::new(),
                 cwd: optional_cwd(args.cwd.as_deref())?,
+                env_from: Default::default(),
             }),
         }),
         (None, Some(url)) => {
@@ -725,6 +726,8 @@ fn build_mcp_add(args: &McpAddArgs) -> Result<McpServerConfig, ToolError> {
                     url: url.to_string(),
                     headers: HashMap::new(),
                     auth: None,
+                    header_env: Default::default(),
+                    bearer_token_env: None,
                 }),
             })
         }
@@ -749,22 +752,26 @@ fn build_mcp_set(
                 "HTTP MCP servers must not set args or cwd".to_string(),
             ));
         }
-        let headers = match &existing.transport {
-            McpTransport::Http(http) => http.headers.clone(),
-            McpTransport::Stdio(_) => HashMap::new(),
+        let http = match &existing.transport {
+            McpTransport::Http(http) => {
+                let mut http = http.clone();
+                http.set_url(url)
+                    .map_err(|error| invalid(error.to_string()))?;
+                http
+            }
+            McpTransport::Stdio(_) => McpHttpConfig {
+                url: url.to_string(),
+                headers: HashMap::new(),
+                auth: None,
+                header_env: HashMap::new(),
+                bearer_token_env: None,
+            },
         };
         return Ok(McpServerConfig {
             name: existing.name.clone(),
             timeout_ms,
             required: existing.required,
-            transport: McpTransport::Http(McpHttpConfig {
-                url: url.to_string(),
-                headers,
-                auth: match &existing.transport {
-                    McpTransport::Http(http) => http.auth.clone(),
-                    McpTransport::Stdio(_) => None,
-                },
-            }),
+            transport: McpTransport::Http(http),
         });
     }
     if let Some(command) = command {
@@ -778,6 +785,7 @@ fn build_mcp_set(
                 args: kept.args,
                 env: kept.env,
                 cwd: kept.cwd,
+                env_from: kept.env_from,
             }),
         });
     }
@@ -793,6 +801,7 @@ fn build_mcp_set(
                     args: kept.args,
                     env: kept.env,
                     cwd: kept.cwd,
+                    env_from: kept.env_from,
                 }),
             })
         }
@@ -815,13 +824,19 @@ fn build_mcp_set(
 struct KeptStdio {
     args: Vec<String>,
     env: HashMap<String, String>,
+    env_from: HashMap<String, String>,
     cwd: Option<PathBuf>,
 }
 
 fn stdio_parts(existing: &McpServerConfig, args: &McpSetArgs) -> Result<KeptStdio, ToolError> {
-    let (prev_args, env, prev_cwd) = match &existing.transport {
-        McpTransport::Stdio(stdio) => (stdio.args.clone(), stdio.env.clone(), stdio.cwd.clone()),
-        McpTransport::Http(_) => (Vec::new(), HashMap::new(), None),
+    let (prev_args, env, env_from, prev_cwd) = match &existing.transport {
+        McpTransport::Stdio(stdio) => (
+            stdio.args.clone(),
+            stdio.env.clone(),
+            stdio.env_from.clone(),
+            stdio.cwd.clone(),
+        ),
+        McpTransport::Http(_) => (Vec::new(), HashMap::new(), HashMap::new(), None),
     };
     let cwd = match &args.cwd {
         Some(cwd) => optional_cwd(Some(cwd))?,
@@ -830,6 +845,7 @@ fn stdio_parts(existing: &McpServerConfig, args: &McpSetArgs) -> Result<KeptStdi
     Ok(KeptStdio {
         args: args.args.clone().unwrap_or(prev_args),
         env,
+        env_from,
         cwd,
     })
 }
