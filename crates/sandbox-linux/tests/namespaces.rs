@@ -303,51 +303,52 @@ fn timeout_kills_process_tree_with_allow_children() {
         return;
     };
     let dir = tempdir().unwrap();
-    let marker = dir.path().join("grandchild.alive");
-    // Background loop keeps the marker fresh while the grandchild is alive; a surviving
-    // orphan recreates or refreshes it after the sandbox deadline.
+    let heartbeat = dir.path().join("grandchild.heartbeat");
+    // Keep an append-only record so a stopped process can leave its last
+    // heartbeat behind and writes between samples remain visible.
     let script = fixture_script(
         dir.path(),
         &format!(
             r#"
-rm -f '{marker}'
 (
   while true; do
-    touch '{marker}'
-    sleep 0.03
-    rm -f '{marker}'
-    sleep 0.03
+    printf x >> '{heartbeat}' || exit 1
+    sleep 0.05 || exit 1
   done
 ) &
-while true; do :; done
+wait
 "#,
-            marker = marker.display()
+            heartbeat = heartbeat.display()
         ),
     );
     let mut request = base_request(dir.path().to_path_buf(), script, Vec::new());
     request.allow_children = true;
     // PID1, the shell, and the background loop all count toward RLIMIT_NPROC.
     request.max_processes = 32;
-    request.deadline = Duration::from_millis(800);
+    request.deadline = Duration::from_secs(2);
     let started = std::time::Instant::now();
     let result = LinuxSandbox::run(&request).expect("tree timeout run");
-    assert!(result.timed_out || result.exit_code == Some(124));
+    assert!(
+        result.timed_out,
+        "expected sandbox timeout, exit={:?} stdout={} stderr={}",
+        result.exit_code, result.stdout, result.stderr
+    );
     assert!(started.elapsed() < Duration::from_secs(10));
-    std::thread::sleep(Duration::from_millis(200));
+    let bytes_at_return = std::fs::metadata(&heartbeat)
+        .expect("grandchild never wrote a heartbeat")
+        .len();
     assert!(
-        !marker.exists(),
-        "grandchild.alive still present after timeout (process tree may have survived); stdout={} stderr={}",
+        bytes_at_return >= 2,
+        "grandchild did not establish a heartbeat before timeout: {bytes_at_return} bytes"
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        std::fs::metadata(&heartbeat).expect("read heartbeat").len(),
+        bytes_at_return,
+        "grandchild kept writing after timeout; stdout={} stderr={}",
         result.stdout,
         result.stderr
     );
-    std::thread::sleep(Duration::from_millis(200));
-    assert!(
-        !marker.exists(),
-        "grandchild.alive reappeared (orphan still running?); stdout={} stderr={}",
-        result.stdout,
-        result.stderr
-    );
-    assert!(started.elapsed() < Duration::from_secs(12));
 }
 
 #[test]

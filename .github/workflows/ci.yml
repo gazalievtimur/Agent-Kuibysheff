@@ -82,10 +82,17 @@ jobs:
       - name: Cache cargo dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
-      - name: Run tests
+      - name: Run Linux tests
+        if: runner.os == 'Linux'
         # Namespace tests deadlock if several unshare/mount overlap. One thread
         # also avoids cargo's "running for over 60 seconds" on lock waiters.
-        run: cargo test --locked --workspace ${{ runner.os == 'Linux' && '-- --test-threads=1' || '' }}
+        run: cargo test --locked --workspace -- --test-threads=1
+
+      - name: Run Windows tests with mandatory AppContainer E2E and Git
+        if: runner.os == 'Windows'
+        env:
+          REQUIRE_NATIVE_SANDBOX: "1"
+        run: cargo test --locked --workspace
 
   msrv:
     name: MSRV (${{ matrix.os }})
@@ -190,14 +197,16 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: Namespace tests (REQUIRE_LINUX_SANDBOX=1)
+        id: namespaces
         env:
           REQUIRE_LINUX_SANDBOX: "1"
-        run: cargo test -p sandbox-linux --test namespaces -- --nocapture --test-threads=1
+        run: cargo test --locked -p sandbox-linux --test namespaces -- --nocapture --test-threads=1
 
       - name: Agent native-sandbox E2E (REQUIRE_LINUX_SANDBOX=1)
+        if: ${{ !cancelled() && (steps.namespaces.outcome == 'success' || steps.namespaces.outcome == 'failure') }}
         env:
           REQUIRE_LINUX_SANDBOX: "1"
-        run: cargo test --test integration model_can_home_run_via_native_sandbox -- --nocapture
+        run: cargo test --locked --test integration model_can_home_run_via_native_sandbox -- --nocapture
 
   coverage:
     name: Coverage (${{ matrix.os }})
@@ -313,7 +322,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "20"
           cache: npm
