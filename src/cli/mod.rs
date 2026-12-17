@@ -27,8 +27,8 @@ pub use agent::{AgentArgs, AgentCommand, AgentOutCommand};
 pub use check::CheckArgs;
 pub use config::{
     AccessCmd, BillingCmd, BuiltinsCmd, ConfigArgs, ConfigCommand, ConfigFormat, DocumentCmd,
-    EventMcpCmd, ImportArgs, LimitsCmd, McpCmd, PromptCmd, ProviderCmd, RulesCmd, SecretCmd,
-    SkillBodyCmd, SkillCmd, SkillFileCmd, SkillToolsCmd, ToolsCmd,
+    EventMcpCmd, ImportArgs, LimitsCmd, McpCmd, McpConnectionArgs, PromptCmd, ProviderCmd,
+    RulesCmd, SecretCmd, SkillBodyCmd, SkillCmd, SkillFileCmd, SkillToolsCmd, ToolsCmd,
 };
 pub use init::InitArgs;
 pub use mcp::{McpProbeArgs, McpProbeCommand};
@@ -63,7 +63,7 @@ pub enum Commands {
     Config(ConfigArgs),
     /// List agents and preview home output files.
     Agent(AgentArgs),
-    /// Discover or call tools on the agent's saved MCP servers.
+    /// Check MCP connections, discover tools, or call a tool.
     Mcp(McpProbeArgs),
     /// Launch the separate studio app when `kbshff-studio` is installed.
     Ui(UiArgs),

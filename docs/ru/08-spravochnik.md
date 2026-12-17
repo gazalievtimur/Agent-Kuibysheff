@@ -40,7 +40,7 @@
 
 `provider.effort` уходит как `reasoning_effort`. `provider.thinking` уходит как `thinking`, в том числе явное `false`. Незаданные поля в запрос не попадают.
 
-`mcp` — список серверов. У записи есть `name`, `transport` (`stdio` или `http`), для процесса — `command` и `args`, для HTTP — `url`. Необязательны `timeout_ms`, `headers`, `env`, `cwd`, блок `auth` для OAuth. См. [MCP](05-instrumenty.md#mcp).
+`mcp` — список серверов. У записи есть `name`, `transport` (`stdio` или `http`), для процесса — `command` и `args`, для HTTP — `url`. Необязательны `timeout_ms`, `headers`, `header_env`, `bearer_token_env`, `env`, `env_from`, `cwd`, блок `auth` для OAuth. CLI также проверяет HTTP-подключение до сохранения. См. [настройку MCP](05-instrumenty.md#mcp) и [предложение для протокола](../../MCP_FUTURE.MD).
 
 `limits.max_iterations`, `limits.max_tokens`, `limits.max_duration_sec` останавливают прогон. `limits.max_cost` — объект `amount` и `currency`. См. [пределы](06-limity-i-zhurnaly.md).
 
