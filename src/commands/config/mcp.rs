@@ -443,7 +443,7 @@ mod tests {
     use crate::config::load_config;
     use crate::project_paths::resolve_agent_identity;
 
-    use super::{run, server_view};
+    use super::{edit_server, run, server_view};
 
     const SECRET: &str = "mcp-test-secret-value-7f3a";
 
@@ -590,5 +590,100 @@ mod tests {
         let paths = resolve_agent_identity(root.path(), agent_id, None).expect("paths");
         let (cfg, _) = load_config(&paths.config).expect("config");
         assert!(!cfg.mcp.iter().any(|s| s.name == "gone"));
+    }
+
+    #[test]
+    fn editing_stdio_environment_sources_preserves_other_settings() {
+        let initial = edit_server(
+            "local",
+            None,
+            &crate::cli::McpConnectionArgs {
+                command: Some("server".into()),
+                env: vec!["TOKEN=old".into()],
+                ..Default::default()
+            },
+            &[],
+            &[],
+            false,
+        )
+        .expect("stdio server");
+        let updated = edit_server(
+            "local",
+            Some(&initial),
+            &crate::cli::McpConnectionArgs {
+                env_from: vec!["TOKEN=MCP_TOKEN".into()],
+                args: vec!["--readonly".into()],
+                ..Default::default()
+            },
+            &[],
+            &[],
+            false,
+        )
+        .expect("replace literal with environment reference");
+        let crate::config::McpTransport::Stdio(stdio) = updated.transport else {
+            panic!("expected stdio");
+        };
+        assert_eq!(stdio.command, "server");
+        assert_eq!(stdio.args, ["--readonly"]);
+        assert!(stdio.env.is_empty());
+        assert_eq!(
+            stdio.env_from.get("TOKEN").map(String::as_str),
+            Some("MCP_TOKEN")
+        );
+    }
+
+    #[test]
+    fn editing_http_authentication_replaces_and_removes_credentials() {
+        let initial = edit_server(
+            "remote",
+            None,
+            &crate::cli::McpConnectionArgs {
+                url: Some("https://example.test/mcp".into()),
+                header_env: vec!["X-API-Key=MCP_KEY".into()],
+                ..Default::default()
+            },
+            &[],
+            &[],
+            false,
+        )
+        .expect("HTTP server");
+        let bearer = edit_server(
+            "remote",
+            Some(&initial),
+            &crate::cli::McpConnectionArgs {
+                bearer_token_env: Some("MCP_TOKEN".into()),
+                ..Default::default()
+            },
+            &["X-API-Key".into()],
+            &[],
+            false,
+        )
+        .expect("bearer credentials");
+        let crate::config::McpTransport::Http(http) = &bearer.transport else {
+            panic!("expected HTTP");
+        };
+        assert!(http.header_env.is_empty());
+        assert_eq!(http.bearer_token_env.as_deref(), Some("MCP_TOKEN"));
+
+        let oauth = edit_server(
+            "remote",
+            Some(&bearer),
+            &crate::cli::McpConnectionArgs {
+                oauth_client_id: Some("client".into()),
+                oauth_scope: vec!["tools:read".into()],
+                ..Default::default()
+            },
+            &["Authorization".into()],
+            &[],
+            false,
+        )
+        .expect("OAuth credentials");
+        let crate::config::McpTransport::Http(http) = oauth.transport else {
+            panic!("expected HTTP");
+        };
+        assert!(http.bearer_token_env.is_none());
+        let auth = http.auth.expect("OAuth settings");
+        assert_eq!(auth.client_id.as_deref(), Some("client"));
+        assert_eq!(auth.scopes, ["tools:read"]);
     }
 }
