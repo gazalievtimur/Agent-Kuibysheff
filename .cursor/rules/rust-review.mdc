@@ -64,4 +64,5 @@ Base rules come from the Rust Style Guide: https://doc.rust-lang.org/style-guide
 
 Use this protocol for project-specific acceptance decisions.
 For broader Rust style guidance, see the external
-[rust-skills](https://github.com/leonardomso/rust-skills) project (not bundled here).
+[rust-skills](../../.agents/skills/rust-skills/SKILL.md), bundled under its MIT license.
+Project edition, MSRV and lint policy take precedence over newer-toolchain examples.

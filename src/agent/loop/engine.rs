@@ -190,7 +190,22 @@ impl AgentEngine {
 
         loop {
             if !pinned_files.is_empty() {
-                let pinned = load_pinned_message(&home, &pinned_files);
+                let pinned = tokio::select! {
+                    biased;
+                    () = cancel.token().cancelled() => {
+                        set_cancel_or_duration_stop(
+                            &cancel, &metrics, &limits,
+                            &mut final_result, &mut stop_reason,
+                        );
+                        break;
+                    }
+                    result = load_pinned_message(&home, &pinned_files, &cancel) => {
+                        result.unwrap_or_else(|error| {
+                            warn!(kind = %error.kind(), "failed to refresh pinned context");
+                            format!("{PINNED_HEADER}\n(unavailable: {})\n", error.kind())
+                        })
+                    }
+                };
                 upsert_pinned_message(&mut messages, &pinned);
             }
             if should_stop_for_duration(&metrics, &limits, &mut final_result, &mut stop_reason) {
@@ -1036,31 +1051,8 @@ fn upsert_pinned_message(messages: &mut Vec<ChatMessage>, text: &str) {
     }
 }
 
-fn load_pinned_message(home: &Path, files: &[String]) -> String {
-    let mut out = String::from(PINNED_HEADER);
-    out.push('\n');
-    for relative in files {
-        out.push('\n');
-        out.push_str("--- ");
-        out.push_str(relative);
-        out.push_str(" ---\n");
-        if !is_safe_relative(relative) {
-            out.push_str("(skipped: path must be relative and stay inside home)\n");
-            continue;
-        }
-        match std::fs::read_to_string(home.join(relative)) {
-            Ok(text) => out.push_str(&text),
-            Err(_) => out.push_str("(absent)\n"),
-        }
-        if !out.ends_with('\n') {
-            out.push('\n');
-        }
-        if out.chars().count() >= PINNED_MAX_CHARS {
-            break;
-        }
-    }
-    truncate_chars(&out, PINNED_MAX_CHARS)
-}
+mod pinned;
+use pinned::load_pinned_message;
 
 fn is_safe_relative(path: &str) -> bool {
     if path.is_empty() {
@@ -2192,5 +2184,32 @@ mod tests {
         assert_eq!(seen[0][0].content.as_ref(), "fresh-system");
         assert_eq!(seen[0][1].content.as_ref(), "Goal: original");
         assert!(seen[0][2].content.contains("working"));
+    }
+    #[tokio::test]
+    async fn cancelled_run_skips_pinned_context_and_model() {
+        let provider = Arc::new(RecordingProvider {
+            responses: Vec::new(),
+            calls: AtomicUsize::new(0),
+            seen_messages: std::sync::Mutex::new(Vec::new()),
+        });
+        let cancel = RunCancel::new();
+        cancel.cancel();
+        let output = AgentEngine::new(provider.clone(), Arc::new(NoopTools), Loggers::default())
+            .run(AgentRunRequest {
+                prompt: "go".into(),
+                system_prompt: "system".into(),
+                input_files_context: String::new(),
+                limits: test_limits(),
+                history: test_history(),
+                cancel,
+                events: crate::agent::AgentEventTx::noop(),
+                home: PathBuf::from("missing-pinned-test-home"),
+                pinned_files: vec!["memory".into()],
+                resume_messages: None,
+            })
+            .await;
+        assert_eq!(output.stop_reason, StopReason::LimitReached);
+        assert_eq!(output.result, "Execution cancelled by user");
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
     }
 }
