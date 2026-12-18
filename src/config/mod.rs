@@ -345,6 +345,8 @@ impl Serialize for McpServerConfig {
                     args: &'a Vec<String>,
                     #[serde(skip_serializing_if = "HashMap::is_empty")]
                     env: &'a HashMap<String, String>,
+                    #[serde(skip_serializing_if = "HashMap::is_empty")]
+                    env_from: &'a HashMap<String, String>,
                     #[serde(skip_serializing_if = "Option::is_none")]
                     cwd: &'a Option<PathBuf>,
                     timeout_ms: u64,
@@ -358,6 +360,7 @@ impl Serialize for McpServerConfig {
                     command: &stdio.command,
                     args: &stdio.args,
                     env: &stdio.env,
+                    env_from: &stdio.env_from,
                     cwd: &stdio.cwd,
                     timeout_ms: self.timeout_ms,
                     required: self.required,
@@ -372,6 +375,10 @@ impl Serialize for McpServerConfig {
                     url: &'a str,
                     #[serde(skip_serializing_if = "HashMap::is_empty")]
                     headers: &'a HashMap<String, String>,
+                    #[serde(skip_serializing_if = "HashMap::is_empty")]
+                    header_env: &'a HashMap<String, String>,
+                    #[serde(skip_serializing_if = "Option::is_none")]
+                    bearer_token_env: &'a Option<String>,
                     #[serde(skip_serializing_if = "Option::is_none")]
                     auth: &'a Option<McpOAuthConfig>,
                     timeout_ms: u64,
@@ -384,6 +391,8 @@ impl Serialize for McpServerConfig {
                     transport: "http",
                     url: &http.url,
                     headers: &http.headers,
+                    header_env: &http.header_env,
+                    bearer_token_env: &http.bearer_token_env,
                     auth: &http.auth,
                     timeout_ms: self.timeout_ms,
                     required: self.required,
@@ -410,6 +419,9 @@ pub struct McpStdioConfig {
     pub args: Vec<String>,
     #[serde(default)]
     pub env: HashMap<String, String>,
+    /// Child variable name to source variable name.
+    #[serde(default)]
+    pub env_from: HashMap<String, String>,
     /// Working directory for the child process. Relative `command` / `args` are
     /// resolved against this directory (then against the config file directory
     /// when unset). Absolute paths are left unchanged.
@@ -424,11 +436,34 @@ pub struct McpHttpConfig {
     pub url: String,
     #[serde(default)]
     pub headers: HashMap<String, String>,
+    /// HTTP header name to source variable name.
+    #[serde(default)]
+    pub header_env: HashMap<String, String>,
+    pub bearer_token_env: Option<String>,
     pub auth: Option<McpOAuthConfig>,
 }
 
+impl McpHttpConfig {
+    pub(crate) fn set_url(&mut self, url: &str) -> Result<(), &'static str> {
+        let origin = |value: &str| reqwest::Url::parse(value.trim()).ok().map(|u| u.origin());
+        if self.url != url
+            && origin(&self.url) != origin(url)
+            && (!self.headers.is_empty()
+                || !self.header_env.is_empty()
+                || self.auth.is_some()
+                || self.bearer_token_env.is_some())
+        {
+            return Err(
+                "remove the saved headers and authorization before changing the HTTP origin",
+            );
+        }
+        self.url = url.to_string();
+        Ok(())
+    }
+}
+
 /// OAuth 2.1 client settings for a protected Streamable HTTP MCP server.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct McpOAuthConfig {
     /// Static OAuth client_id. Mutually exclusive with `client_id_metadata_url`.
@@ -457,10 +492,15 @@ struct McpServerConfigRaw {
     #[serde(default)]
     env: HashMap<String, String>,
     #[serde(default)]
+    env_from: HashMap<String, String>,
+    #[serde(default)]
     cwd: Option<PathBuf>,
     url: Option<String>,
     #[serde(default)]
     headers: HashMap<String, String>,
+    #[serde(default)]
+    header_env: HashMap<String, String>,
+    bearer_token_env: Option<String>,
     auth: Option<McpOAuthConfig>,
     #[serde(default = "McpServerConfig::default_timeout_ms")]
     timeout_ms: u64,
@@ -476,6 +516,14 @@ impl TryFrom<McpServerConfigRaw> for McpServerConfig {
         let required = raw.required;
         let has_command = raw.command.as_ref().is_some_and(|c| !c.trim().is_empty());
         let has_url = raw.url.as_ref().is_some_and(|u| !u.trim().is_empty());
+        let has_http_options = raw.auth.is_some()
+            || !raw.headers.is_empty()
+            || !raw.header_env.is_empty()
+            || raw.bearer_token_env.is_some();
+        let has_stdio_options = !raw.args.is_empty()
+            || !raw.env.is_empty()
+            || !raw.env_from.is_empty()
+            || raw.cwd.is_some();
         let kind = raw
             .transport
             .as_deref()
@@ -491,7 +539,7 @@ impl TryFrom<McpServerConfigRaw> for McpServerConfig {
                 if has_url {
                     return Err("mcp transport `stdio` must not set `url`".to_string());
                 }
-                if raw.auth.is_some() || !raw.headers.is_empty() {
+                if has_http_options {
                     return Err(
                         "mcp transport `stdio` must not set `url`/`headers`/`auth`".to_string()
                     );
@@ -502,6 +550,7 @@ impl TryFrom<McpServerConfigRaw> for McpServerConfig {
                         .ok_or_else(|| "mcp transport `stdio` requires `command`".to_string())?,
                     args: raw.args,
                     env: raw.env,
+                    env_from: raw.env_from,
                     cwd: raw.cwd,
                 })
             }
@@ -509,7 +558,7 @@ impl TryFrom<McpServerConfigRaw> for McpServerConfig {
                 if !has_url {
                     return Err("mcp transport `http` requires `url`".to_string());
                 }
-                if has_command || !raw.args.is_empty() || !raw.env.is_empty() || raw.cwd.is_some() {
+                if has_command || has_stdio_options {
                     return Err(
                         "mcp transport `http` must not set `command`/`args`/`env`/`cwd`"
                             .to_string(),
@@ -520,6 +569,8 @@ impl TryFrom<McpServerConfigRaw> for McpServerConfig {
                         .url
                         .ok_or_else(|| "mcp transport `http` requires `url`".to_string())?,
                     headers: raw.headers,
+                    header_env: raw.header_env,
+                    bearer_token_env: raw.bearer_token_env,
                     auth: raw.auth,
                 })
             }
@@ -529,7 +580,7 @@ impl TryFrom<McpServerConfigRaw> for McpServerConfig {
                 ));
             }
             None if has_url && !has_command => {
-                if raw.cwd.is_some() || !raw.args.is_empty() || !raw.env.is_empty() {
+                if has_stdio_options {
                     return Err(
                         "mcp http entry must not set `command`/`args`/`env`/`cwd`".to_string()
                     );
@@ -539,11 +590,13 @@ impl TryFrom<McpServerConfigRaw> for McpServerConfig {
                         .url
                         .ok_or_else(|| "mcp http entry requires `url`".to_string())?,
                     headers: raw.headers,
+                    header_env: raw.header_env,
+                    bearer_token_env: raw.bearer_token_env,
                     auth: raw.auth,
                 })
             }
             None if has_command && !has_url => {
-                if raw.auth.is_some() || !raw.headers.is_empty() {
+                if has_http_options {
                     return Err(
                         "stdio mcp servers must not set `headers`/`auth` (use `url` for HTTP)"
                             .to_string(),
@@ -555,6 +608,7 @@ impl TryFrom<McpServerConfigRaw> for McpServerConfig {
                         .ok_or_else(|| "mcp stdio entry requires `command`".to_string())?,
                     args: raw.args,
                     env: raw.env,
+                    env_from: raw.env_from,
                     cwd: raw.cwd,
                 })
             }
@@ -1181,6 +1235,7 @@ mod tests {
                     args: vec![],
                     env: HashMap::new(),
                     cwd: None,
+                    env_from: Default::default(),
                 }),
             }],
             event_mcp: crate::event_mcp::EventMcpConfig::default(),

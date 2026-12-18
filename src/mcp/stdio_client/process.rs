@@ -299,14 +299,23 @@ impl McpStdioClient {
         cmd.env("HOME", &child_cwd);
         cmd.env("TMP", &child_cwd);
         cmd.env("TEMP", &child_cwd);
-        for (k, v) in &cfg.env {
+        for k in cfg.env.keys().chain(cfg.env_from.keys()) {
             if crate::access::is_forbidden_inherit_env_key(k) {
                 return Err(Error::IsolationDenied {
                     server: server_name.to_string(),
                     reason: format!("forbidden MCP env key `{k}`"),
                 });
             }
-            cmd.env(k, v);
+        }
+        cmd.envs(&cfg.env);
+        for (key, variable) in &cfg.env_from {
+            if crate::access::is_forbidden_inherit_env_key(variable) {
+                return Err(Error::IsolationDenied {
+                    server: server_name.to_string(),
+                    reason: format!("forbidden MCP source env key `{variable}`"),
+                });
+            }
+            cmd.env(key, crate::mcp::connection_env(server_name, variable)?);
         }
 
         let mut child = cmd.spawn().map_err(|source| Error::Spawn {
@@ -649,6 +658,7 @@ mod tests {
             args: vec![],
             env: HashMap::new(),
             cwd: Some(PathBuf::from("servers/demo")),
+            env_from: Default::default(),
         };
         let config_dir = Path::new("configs");
         assert_eq!(
@@ -668,6 +678,7 @@ mod tests {
             args: vec![],
             env: HashMap::new(),
             cwd: Some(abs.clone()),
+            env_from: Default::default(),
         };
         assert_eq!(
             resolve_child_cwd(&cfg, Some(Path::new("configs"))),
@@ -682,6 +693,7 @@ mod tests {
             args: vec![],
             env: HashMap::new(),
             cwd: None,
+            env_from: Default::default(),
         };
         assert_eq!(
             resolve_child_cwd(&cfg, Some(Path::new("configs"))),

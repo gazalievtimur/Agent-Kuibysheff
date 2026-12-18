@@ -399,9 +399,12 @@
         command: s.command || "",
         args: Array.isArray(s.args) ? s.args.slice() : [],
         env: s.env && typeof s.env === "object" ? { ...s.env } : {},
+        env_from: s.env_from || {},
         cwd: s.cwd || "",
         url: s.url || "",
         headers: s.headers && typeof s.headers === "object" ? { ...s.headers } : {},
+        header_env: s.header_env || {},
+        bearer_token_env: s.bearer_token_env || null,
         timeout_ms: s.timeout_ms ?? 20000,
         required: s.required !== false,
         keep_auth: isSetMarker(s.auth) || (s.auth && typeof s.auth === "object"),
@@ -412,18 +415,22 @@
 
   function collectMcpFromDom() {
     const cards = Array.from(document.querySelectorAll("#mcp-list .mcp-card"));
-    state.mcpServers = cards.map((card) => {
+    state.mcpServers = cards.map((card, index) => {
       const transport = card.querySelector("[data-f='transport']").value;
       const keepAuth = !!card.querySelector("[data-f='keep_auth']")?.checked;
+      const current = state.mcpServers[index];
       return {
         name: card.querySelector("[data-f='name']").value.trim(),
         transport,
         command: card.querySelector("[data-f='command']").value.trim(),
         args: lines(card.querySelector("[data-f='args']").value),
         env: linesToSecretMap(card.querySelector("[data-f='env']").value),
+        env_from: current?.env_from || {},
         cwd: card.querySelector("[data-f='cwd']").value.trim(),
         url: card.querySelector("[data-f='url']").value.trim(),
         headers: linesToSecretMap(card.querySelector("[data-f='headers']").value),
+        header_env: current?.header_env || {},
+        bearer_token_env: current?.bearer_token_env || null,
         timeout_ms: Number(card.querySelector("[data-f='timeout_ms']").value) || 20000,
         required: !!card.querySelector("[data-f='required']")?.checked,
         keep_auth: keepAuth,
@@ -444,6 +451,10 @@
       if (server.headers && Object.keys(server.headers).length) {
         wire.headers = server.headers;
       }
+      if (server.header_env && Object.keys(server.header_env).length) {
+        wire.header_env = server.header_env;
+      }
+      if (server.bearer_token_env) wire.bearer_token_env = server.bearer_token_env;
       if (server.keep_auth) {
         wire.auth = { set: true };
       }
@@ -458,6 +469,7 @@
     if (server.required === false) wire.required = false;
     if (server.args && server.args.length) wire.args = server.args;
     if (server.env && Object.keys(server.env).length) wire.env = server.env;
+    if (server.env_from && Object.keys(server.env_from).length) wire.env_from = server.env_from;
     if (server.cwd) wire.cwd = server.cwd;
     return wire;
   }

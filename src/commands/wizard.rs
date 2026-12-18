@@ -316,13 +316,11 @@ fn add_mcp_interactive<R: BufRead, W: Write>(
                 agent_id,
                 ConfigCommand::Mcp(McpCmd::Add {
                     name,
-                    command: Some(command),
-                    args,
-                    url: None,
-                    env: Vec::new(),
-                    headers: Vec::new(),
-                    cwd: None,
-                    timeout_ms: None,
+                    connection: Box::new(crate::cli::McpConnectionArgs {
+                        command: Some(command),
+                        args,
+                        ..Default::default()
+                    }),
                 }),
             ))?;
         }
@@ -333,13 +331,10 @@ fn add_mcp_interactive<R: BufRead, W: Write>(
                 agent_id,
                 ConfigCommand::Mcp(McpCmd::Add {
                     name,
-                    command: None,
-                    args: Vec::new(),
-                    url: Some(url),
-                    env: Vec::new(),
-                    headers: Vec::new(),
-                    cwd: None,
-                    timeout_ms: None,
+                    connection: Box::new(crate::cli::McpConnectionArgs {
+                        url: Some(url),
+                        ..Default::default()
+                    }),
                 }),
             ))?;
         }

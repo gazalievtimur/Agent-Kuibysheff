@@ -46,6 +46,8 @@ pub enum McpError {
         server: String,
         challenge: Option<BearerChallenge>,
     },
+    #[error("MCP server `{server}` needs environment variable `{variable}`")]
+    MissingEnvironment { server: String, variable: String },
     #[error("MCP session expired on server `{server}`")]
     SessionExpired { server: String },
     #[error("MCP call timed out on server `{server}` for method `{method}`")]
@@ -76,6 +78,16 @@ pub enum McpError {
 
 /// Backwards-compatible alias for the MCP-specific error type.
 pub type Error = McpError;
+
+pub(crate) fn connection_env(server: &str, variable: &str) -> Result<String, Error> {
+    std::env::var(variable)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| Error::MissingEnvironment {
+            server: server.to_string(),
+            variable: variable.to_string(),
+        })
+}
 
 impl McpError {
     /// Short text for a required server that stopped the run.

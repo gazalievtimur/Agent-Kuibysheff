@@ -59,7 +59,19 @@ kbshff check --project-root . --agent demo
 
 Процесс `stdio` стартует с очищенным окружением. В него попадают переменные, перечисленные в настройке сервера. Для запуска нужна рабочая песочница. `KUIBYSHEFF_ALLOW_UNSANDBOXED_MCP=1` обходит её и остаётся для отладки.
 
-HTTP-сервер может взять статический заголовок или OAuth. Секрет кладут в переменную окружения, имя которой записано в конфиге.
+Проверить URL Streamable HTTP можно до добавления сервера. `mcp check` выполняет инициализацию и сообщает о запросе авторизации и требуемых правах, если сервер их указал. Тайм-аут по умолчанию составляет 5 секунд и меняется через `--timeout-ms`. Для скриптов доступен JSON, а код завершения равен нулю при успешной инициализации.
+
+```powershell
+kbshff mcp check --url https://example.com/mcp --format text
+kbshff config mcp add --project-root . --agent demo --name remote --url https://example.com/mcp --bearer-token-env MCP_TOKEN
+kbshff mcp check --project-root . --agent demo --server remote
+```
+
+Для нестандартного HTTP-заголовка используйте `--header-env X-API-Key=MCP_KEY`. Для передачи переменной дочернему процессу используйте `--env-from SERVER_API_KEY=MCP_KEY`. Значения задаются через окружение или профильный `.env`. В этих параметрах CLI принимает имена переменных.
+
+Для OAuth передайте `--oauth` или задайте настройки, например `--oauth-client-id my-client --oauth-scope tools:read`. CLI также принимает URL документа Client ID, имя переменной с секретом клиента, порт обратного вызова и путь к кешу токенов. Список флагов доступен через `kbshff config mcp add --help`. `mcp check` использует настроенные заголовки и доступный токен из кеша. Вход OAuth выполняется при обычном подключении, например через `mcp discover`.
+
+Изменяйте настройки через `config mcp set <имя>`. Сохранённые заголовки и OAuth настраиваются отдельно от тайм-аута. Для удаления используйте `--remove-header`, `--remove-env` или `--clear-oauth`.
 
 Калькулятор цены из `billing.mcp` модели не показывается. См. [Пределы, стоимость и журналы](06-limity-i-zhurnaly.md).
 

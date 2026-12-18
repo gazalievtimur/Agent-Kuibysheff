@@ -117,6 +117,7 @@ mod tests {
                 args: vec![],
                 env: HashMap::new(),
                 cwd: Some(PathBuf::from("../.kuibysheff/protected")),
+                env_from: Default::default(),
             }),
         });
         let err = ConfigSafetyValidator::check(&cfg).expect_err("parent cwd");
@@ -138,6 +139,7 @@ mod tests {
                 args: vec![],
                 env: HashMap::new(),
                 cwd: Some(PathBuf::from(".kuibysheff/protected/agents/x")),
+                env_from: Default::default(),
             }),
         });
         let err = ConfigSafetyValidator::check(&cfg).expect_err("protected cwd");

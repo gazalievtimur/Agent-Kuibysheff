@@ -124,6 +124,9 @@ kbshff config --project-root <DIR> --agent <ID> import --from <PATH> [--force]
 kbshff config --project-root <DIR> --agent <ID> show
 kbshff agent list --project-root <DIR> [--format json]
 kbshff mcp discover --project-root <DIR> --agent <ID>
+kbshff mcp check --url <URL>
+kbshff mcp check --project-root <DIR> --agent <ID> --server <NAME>
+kbshff config --project-root <DIR> --agent <ID> mcp add --name <NAME> --url <URL> --header-env <HEADER=VAR>
 kbshff ui --project-root <DIR> [--bind 127.0.0.1:8790] [--open]
 kbshff-studio [--project-root <DIR>] [--bind 127.0.0.1:8790] [--no-open]
 ```
@@ -134,6 +137,11 @@ on `PATH`, or `KBSHFF_STUDIO`). The studio edits profiles by calling the CLI.
 Orchestrator `run` still prints one `RunOutput` JSON on stdout. `--progress stderr`
 adds NDJSON events on stderr and does not change that stdout document.
 Handoff for GUI work: [docs/UI.md](docs/UI.md).
+
+MCP setup, HTTP authorization checks, environment variable references, and OAuth
+options are documented in [docs/ru/05-instrumenty.md](docs/ru/05-instrumenty.md).
+The proposal for a protocol method that describes connection parameters is in
+[MCP_FUTURE.MD](MCP_FUTURE.MD).
 
 ACP stdio server (VS Code, messengers, mail bridges):
 

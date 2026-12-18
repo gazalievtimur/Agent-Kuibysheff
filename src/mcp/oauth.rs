@@ -859,18 +859,24 @@ pub fn authorization_server_metadata_urls(issuer: &Url) -> Vec<String> {
 /// Parse a Bearer WWW-Authenticate header value.
 #[must_use]
 pub fn parse_www_authenticate(headers: &HeaderMap) -> Option<BearerChallenge> {
-    let raw = headers.get(WWW_AUTHENTICATE)?.to_str().ok()?;
-    parse_www_authenticate_value(raw)
+    headers
+        .get_all(WWW_AUTHENTICATE)
+        .iter()
+        .find_map(|value| parse_www_authenticate_value(value.to_str().ok()?))
 }
 
 /// Parse one `WWW-Authenticate` header string.
 #[must_use]
 pub fn parse_www_authenticate_value(raw: &str) -> Option<BearerChallenge> {
     let trimmed = raw.trim();
-    let rest = trimmed
-        .strip_prefix("Bearer")
-        .or_else(|| trimmed.strip_prefix("bearer"))?
-        .trim_start();
+    let split = trimmed
+        .find(|character: char| character.is_ascii_whitespace())
+        .unwrap_or(trimmed.len());
+    let (scheme, rest) = trimmed.split_at(split);
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    let rest = rest.trim_start();
     let mut challenge = BearerChallenge::default();
     for part in split_auth_params(rest) {
         let (k, v) = match part.split_once('=') {
