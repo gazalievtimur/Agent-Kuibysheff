@@ -146,7 +146,8 @@ rg -n -i `
 - [x] Выполнить `cargo deny check` и отдельную проверку лицензий npm/Python
   зависимостей. *(CI + local gate)*
 - [x] ~~Проверить лицензию git submodule `.cursor/skills/rust-skills`.~~
-  Submodule удалён; third-party skills не vendored.
+  Submodule удалён. rust-skills 1.7.0 установлен в `.agents/skills/rust-skills`;
+  upstream MIT license сохранена в `.agents/skills/rust-skills/LICENSE`.
 - [x] Решить, нужен ли `THIRD_PARTY_NOTICES` в исходниках или release-архивах.
   `NOTICE` достаточно; отдельный файл не нужен. *(owner OK, 2026-08-27)*
 - [x] Подтвердить политику использования торговых марок `Kuibysheff` и

@@ -27,6 +27,7 @@ agent-client-protocol = { version = "5", features = ["stdio"] }
 anyhow = "1"
 async-trait = "0.1"
 axum = { version = "0.8", default-features = false, features = ["json", "tokio", "http1"] }
+cap-std = "3.4.6"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4", features = ["derive"] }
 futures = "0.3"
@@ -51,6 +52,9 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 sandbox-linux = { workspace = true }
 rust_decimal = { version = "1.42.1", features = ["serde"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 sandbox-windows = { workspace = true }
