@@ -201,15 +201,32 @@ pub enum BillingUnpricedPolicy {
 }
 
 /// Working chat-window budgets for the configured model (not run stop limits).
+///
+/// Token fields are optional. When unset, only the message-count and character
+/// budgets apply. The harness fills `context_window_tokens` from the model's
+/// advertised window and the water marks from operator env; nothing here is
+/// pinned to a particular model.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, default)]
 pub struct ProviderHistoryConfig {
     /// Max messages kept after the fixed prefix (system + initial user).
+    /// Emergency cap: a breach drops the tail to half, not to the cap.
     #[serde(default = "ProviderHistoryConfig::default_max_tail_messages")]
     pub max_tail_messages: usize,
-    /// Max total UTF-8 characters across the pruned window (prefix + tail).
+    /// Max total characters across the pruned window (prefix + tail).
+    /// Emergency cap: a breach drops the window to half, not to the cap.
     #[serde(default = "ProviderHistoryConfig::default_max_chars")]
     pub max_chars: usize,
+    /// Model context window in tokens, from the provider's model list.
+    #[serde(default)]
+    pub context_window_tokens: Option<u64>,
+    /// Prune when the next request plus a reply reserve exceeds this many tokens.
+    /// Capped by a fraction of `context_window_tokens` when that is set.
+    #[serde(default)]
+    pub high_water_tokens: Option<u64>,
+    /// Target size after a token prune. Defaults to half of the effective high water.
+    #[serde(default)]
+    pub low_water_tokens: Option<u64>,
 }
 
 impl Default for ProviderHistoryConfig {
@@ -217,6 +234,9 @@ impl Default for ProviderHistoryConfig {
         Self {
             max_tail_messages: Self::default_max_tail_messages(),
             max_chars: Self::default_max_chars(),
+            context_window_tokens: None,
+            high_water_tokens: None,
+            low_water_tokens: None,
         }
     }
 }
@@ -230,6 +250,37 @@ impl ProviderHistoryConfig {
     #[must_use]
     pub const fn default_max_chars() -> usize {
         200_000
+    }
+}
+
+/// Explicit image input for one OpenAI-compatible model.
+///
+/// Missing config means images are stored for tools and download, and are not sent to the model.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, default)]
+pub struct ProviderVisionConfig {
+    /// Send sniffed images as `image_url` data URLs.
+    pub enabled: bool,
+    /// Media types allowed in the provider request. GIF is off until listed here.
+    pub media_types: Vec<String>,
+    /// Maximum images in one provider request, including the protected history prefix.
+    pub max_images: usize,
+    /// Maximum decoded size of one image sent to the model.
+    pub max_image_bytes: u64,
+}
+
+impl Default for ProviderVisionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            media_types: vec![
+                "image/png".to_string(),
+                "image/jpeg".to_string(),
+                "image/webp".to_string(),
+            ],
+            max_images: 4,
+            max_image_bytes: 20 * 1024 * 1024,
+        }
     }
 }
 
@@ -256,6 +307,9 @@ pub struct ProviderConfig {
     /// Context-window pruning for this model. Independent of `limits.max_tokens`.
     #[serde(default)]
     pub history: ProviderHistoryConfig,
+    /// Image input. Omitted config keeps vision disabled.
+    #[serde(default)]
+    pub vision: ProviderVisionConfig,
 }
 
 impl ProviderConfig {
@@ -810,6 +864,7 @@ pub fn bootstrap_app_config() -> AppConfig {
             effort: None,
             thinking: None,
             history: ProviderHistoryConfig::default(),
+            vision: ProviderVisionConfig::default(),
         },
         mcp: Vec::new(),
         event_mcp: crate::event_mcp::EventMcpConfig::default(),
@@ -1024,6 +1079,46 @@ pub fn validate(cfg: &AppConfig) -> Result<(), ConfigError> {
             "`provider.history.max_chars` must be > 0".to_string(),
         ));
     }
+    if cfg
+        .provider
+        .history
+        .context_window_tokens
+        .is_some_and(|tokens| tokens == 0)
+    {
+        return Err(ConfigError::Validation(
+            "`provider.history.context_window_tokens` must be > 0".to_string(),
+        ));
+    }
+    if cfg
+        .provider
+        .history
+        .high_water_tokens
+        .is_some_and(|tokens| tokens == 0)
+    {
+        return Err(ConfigError::Validation(
+            "`provider.history.high_water_tokens` must be > 0".to_string(),
+        ));
+    }
+    if cfg
+        .provider
+        .history
+        .low_water_tokens
+        .is_some_and(|tokens| tokens == 0)
+    {
+        return Err(ConfigError::Validation(
+            "`provider.history.low_water_tokens` must be > 0".to_string(),
+        ));
+    }
+    if let (Some(high), Some(low)) = (
+        cfg.provider.history.high_water_tokens,
+        cfg.provider.history.low_water_tokens,
+    ) {
+        if low >= high {
+            return Err(ConfigError::Validation(
+                "`provider.history.low_water_tokens` must be below `high_water_tokens`".to_string(),
+            ));
+        }
+    }
     if cfg.limits.max_iterations == 0 {
         return Err(ConfigError::Validation(
             "`limits.max_iterations` must be > 0".to_string(),
@@ -1225,6 +1320,7 @@ mod tests {
                 effort: None,
                 thinking: None,
                 history: ProviderHistoryConfig::default(),
+                vision: ProviderVisionConfig::default(),
             },
             mcp: vec![McpServerConfig {
                 name: "local".to_string(),
