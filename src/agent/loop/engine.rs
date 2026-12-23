@@ -12,7 +12,10 @@ use super::directive::{
     approx_json_object_count, content_preview, parse_directive, DirectiveFailureKind,
     ToolCallDirective,
 };
-use super::history::{prune_message_history, push_message, HISTORY_PREFIX_LEN};
+use super::history::{
+    emergency_prune_context, is_context_overflow_body, maybe_prune_for_context,
+    prune_message_history, push_message, PromptObservation, HISTORY_PREFIX_LEN,
+};
 use crate::access::QualifiedTool;
 use crate::agent::{generate_run_id, AgentEvent, AgentEventTx, RunCancel};
 use crate::billing::{BillingError, CostResolverChain, RunCostReport, RunCostTracker};
@@ -184,11 +187,12 @@ impl AgentEngine {
         let mut absent_paths: HashSet<String> = HashSet::new();
         let mut missing_raw_body_streak: u32 = 0;
         let model_prefix = HISTORY_PREFIX_LEN.saturating_add(usize::from(!pinned_files.is_empty()));
+        let mut prompt_observation = PromptObservation::default();
 
         // Align hard deadline with RunMetrics wall clock (not composition-root setup time).
         cancel.arm_deadline(Duration::from_secs(limits.max_duration_sec));
 
-        loop {
+        'run: loop {
             if !pinned_files.is_empty() {
                 let pinned = tokio::select! {
                     biased;
@@ -236,82 +240,83 @@ impl AgentEngine {
             metrics.begin_iteration();
             let iteration = metrics.iterations();
 
-            let provider_snapshot = if self
-                .pipeline_events
-                .has_handlers(EventStage::ContextBeforeModel)
-            {
-                let transformed = self
-                    .pipeline_events
-                    .dispatch(
-                        EventStage::ContextBeforeModel,
-                        json!({ "messages": &messages }),
-                        Some(iteration),
-                        cancel.token(),
-                    )
-                    .await;
-                let transformed = match transformed {
-                    Ok(payload) => payload,
-                    Err(err) => {
-                        self.loggers.persist_chat_history(&full_history, None).await;
-                        return Err((
-                            err.into(),
-                            build_usage_report(&metrics, cost_tracker.report()),
-                        ));
+            let mut overflow_retried = false;
+            let accounted = loop {
+                maybe_prune_for_context(&mut messages, &history, model_prefix, &prompt_observation);
+                // After an overflow cut, send the pruned window as is: the
+                // pipeline snapshot was built from the window the provider refused.
+                let provider_snapshot = if !overflow_retried
+                    && self
+                        .pipeline_events
+                        .has_handlers(EventStage::ContextBeforeModel)
+                {
+                    let transformed = self
+                        .pipeline_events
+                        .dispatch(
+                            EventStage::ContextBeforeModel,
+                            json!({ "messages": &messages }),
+                            Some(iteration),
+                            cancel.token(),
+                        )
+                        .await;
+                    let transformed = match transformed {
+                        Ok(payload) => payload,
+                        Err(err) => {
+                            self.loggers.persist_chat_history(&full_history, None).await;
+                            return Err((
+                                err.into(),
+                                build_usage_report(&metrics, cost_tracker.report()),
+                            ));
+                        }
+                    };
+                    match decode_context_before_model(&messages, transformed) {
+                        Ok(snapshot) => Some(snapshot),
+                        Err(err) => {
+                            self.loggers.persist_chat_history(&full_history, None).await;
+                            return Err((
+                                err.into(),
+                                build_usage_report(&metrics, cost_tracker.report()),
+                            ));
+                        }
                     }
+                } else {
+                    None
                 };
-                match decode_context_before_model(&messages, transformed) {
-                    Ok(snapshot) => Some(snapshot),
-                    Err(err) => {
-                        self.loggers.persist_chat_history(&full_history, None).await;
-                        return Err((
-                            err.into(),
-                            build_usage_report(&metrics, cost_tracker.report()),
-                        ));
+                let provider_messages = provider_snapshot.as_deref().unwrap_or(&messages);
+                let accounted = tokio::select! {
+                    biased;
+                    () = cancel.token().cancelled() => {
+                        set_cancel_or_duration_stop(
+                            &cancel,
+                            &metrics,
+                            &limits,
+                            &mut final_result,
+                            &mut stop_reason,
+                        );
+                        break 'run;
                     }
+                    completion = self.model.complete_accounted(provider_messages) => completion,
+                };
+                match accounted {
+                    Err(failure) if !overflow_retried && is_context_overflow(&failure.error) => {
+                        overflow_retried = true;
+                        self.record_provider_failure(&mut cost_tracker, iteration, &failure)
+                            .await;
+                        emergency_prune_context(
+                            &mut messages,
+                            &history,
+                            model_prefix,
+                            &prompt_observation,
+                        );
+                    }
+                    other => break other,
                 }
-            } else {
-                None
-            };
-            let provider_messages = provider_snapshot.as_deref().unwrap_or(&messages);
-            let accounted = tokio::select! {
-                biased;
-                () = cancel.token().cancelled() => {
-                    set_cancel_or_duration_stop(
-                        &cancel,
-                        &metrics,
-                        &limits,
-                        &mut final_result,
-                        &mut stop_reason,
-                    );
-                    break;
-                }
-                completion = self.model.complete_accounted(provider_messages) => completion,
             };
             let (mut completion, attempts) = match accounted {
                 Ok(accounted) => (accounted.response, accounted.attempts),
                 Err(failure) => {
-                    let cost_start = cost_tracker.request_count();
-                    for attempt in &failure.attempts {
-                        let resolution = self.billing_resolver.resolve(attempt).await;
-                        cost_tracker.record(iteration, attempt, resolution);
-                    }
-                    let attempt_costs = cost_tracker.requests_since(cost_start);
-                    if let Some(ai_log) = &self.loggers.ai {
-                        if let Err(error) = ai_log
-                            .write_event(
-                                "ai_provider_failure",
-                                json!({
-                                    "run_id": self.run_id,
-                                    "iteration": iteration,
-                                    "attempts": failure.attempts,
-                                    "costs": attempt_costs,
-                                }),
-                            )
-                            .await
-                        {
-                            warn!(iteration, error = ?error, "AI provider failure audit write failed");
-                        }
-                    }
+                    self.record_provider_failure(&mut cost_tracker, iteration, &failure)
+                        .await;
                     self.loggers.persist_chat_history(&full_history, None).await;
                     return Err((
                         failure.error.into(),
@@ -325,6 +330,7 @@ impl AgentEngine {
                 cost_tracker.record(iteration, attempt, resolution);
             }
             metrics.add_tokens(completion.usage);
+            prompt_observation.observe(&messages, completion.usage.prompt_tokens);
             if self
                 .pipeline_events
                 .has_handlers(EventStage::ModelAfterResponse)
@@ -454,6 +460,7 @@ impl AgentEngine {
                         &mut full_history,
                         ChatMessage::new(ChatRole::Assistant, REJECTED_ASSISTANT.to_string()),
                         &history,
+                        model_prefix,
                     );
                     push_message(
                         &mut messages,
@@ -467,8 +474,8 @@ impl AgentEngine {
                             .to_string(),
                         ),
                         &history,
+                        model_prefix,
                     );
-                    prune_message_history(&mut messages, &history, model_prefix);
                     if missing_raw_body_streak >= MISSING_RAW_BODY_STOP_LIMIT {
                         final_result = MISSING_RAW_BODY_STOP.to_string();
                         stop_reason = StopReason::Error;
@@ -484,6 +491,7 @@ impl AgentEngine {
                 &mut full_history,
                 ChatMessage::new(ChatRole::Assistant, parsed.json_text),
                 &history,
+                model_prefix,
             );
 
             if let Some(thought) = directive.thought.as_deref() {
@@ -546,8 +554,8 @@ impl AgentEngine {
                                 .to_string(),
                             ),
                             &history,
+                            model_prefix,
                         );
-                        prune_message_history(&mut messages, &history, model_prefix);
                         continue;
                     }
                 };
@@ -600,8 +608,8 @@ impl AgentEngine {
                                 })),
                             ),
                             &history,
+                            model_prefix,
                         );
-                        prune_message_history(&mut messages, &history, model_prefix);
                         continue;
                     }
                 }
@@ -701,8 +709,8 @@ impl AgentEngine {
                                 })),
                             ),
                             &history,
+                            model_prefix,
                         );
-                        prune_message_history(&mut messages, &history, model_prefix);
                         continue;
                     }
                 };
@@ -758,8 +766,8 @@ impl AgentEngine {
                         })),
                     ),
                     &history,
+                    model_prefix,
                 );
-                prune_message_history(&mut messages, &history, model_prefix);
             }
 
             if stop_reason == StopReason::LimitReached && !final_result.is_empty() {
@@ -854,6 +862,36 @@ impl AgentEngine {
         Ok(output)
     }
 
+    async fn record_provider_failure(
+        &self,
+        cost_tracker: &mut RunCostTracker,
+        iteration: u32,
+        failure: &crate::provider::AccountedProviderError,
+    ) {
+        let cost_start = cost_tracker.request_count();
+        for attempt in &failure.attempts {
+            let resolution = self.billing_resolver.resolve(attempt).await;
+            cost_tracker.record(iteration, attempt, resolution);
+        }
+        let attempt_costs = cost_tracker.requests_since(cost_start);
+        if let Some(ai_log) = &self.loggers.ai {
+            if let Err(error) = ai_log
+                .write_event(
+                    "ai_provider_failure",
+                    json!({
+                        "run_id": self.run_id,
+                        "iteration": iteration,
+                        "attempts": failure.attempts,
+                        "costs": attempt_costs,
+                    }),
+                )
+                .await
+            {
+                warn!(iteration, error = ?error, "AI provider failure audit write failed");
+            }
+        }
+    }
+
     async fn log_tool_event(&self, event_type: &str, payload: Value) {
         let sink = self.loggers.mcp.as_ref().or(self.loggers.ai.as_ref());
         let Some(sink) = sink else {
@@ -934,6 +972,15 @@ struct ModelAfterResponsePayload {
 #[serde(deny_unknown_fields)]
 struct RunBeforeOutputPayload {
     result: String,
+}
+
+fn is_context_overflow(error: &crate::provider::Error) -> bool {
+    match error {
+        crate::provider::Error::HttpStatus { status, body } => {
+            is_context_overflow_body(status.as_u16(), body)
+        }
+        _ => false,
+    }
 }
 
 fn decode_context_before_model(
@@ -2211,5 +2258,68 @@ mod tests {
         assert_eq!(output.stop_reason, StopReason::LimitReached);
         assert_eq!(output.result, "Execution cancelled by user");
         assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+    }
+
+    struct OverflowOnceProvider {
+        calls: AtomicUsize,
+        seen_lengths: std::sync::Mutex<Vec<usize>>,
+    }
+
+    #[async_trait]
+    impl ModelClient for OverflowOnceProvider {
+        async fn complete(
+            &self,
+            messages: &[ChatMessage],
+        ) -> Result<ModelResponse, crate::provider::Error> {
+            self.seen_lengths
+                .lock()
+                .expect("lengths")
+                .push(messages.len());
+            if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                Err(crate::provider::Error::HttpStatus {
+                    status: reqwest::StatusCode::BAD_REQUEST,
+                    body: "This model's maximum context length is 8192 tokens".to_string(),
+                })
+            } else {
+                Ok(ModelResponse {
+                    content: r#"{"done":true,"thought":"ok","tool_calls":[],"result":"done"}"#
+                        .to_string(),
+                    usage: test_usage(),
+                })
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn context_overflow_prunes_once_and_retries() {
+        let provider = Arc::new(OverflowOnceProvider {
+            calls: AtomicUsize::new(0),
+            seen_lengths: std::sync::Mutex::new(Vec::new()),
+        });
+        let mut resume = vec![
+            ChatMessage::new(ChatRole::System, "system"),
+            ChatMessage::new(ChatRole::User, "goal"),
+        ];
+        for i in 0..4 {
+            resume.push(ChatMessage::new(ChatRole::User, format!("m-{i}")));
+        }
+        let output = AgentEngine::new(provider.clone(), Arc::new(NoopTools), Loggers::default())
+            .run(AgentRunRequest {
+                prompt: String::new(),
+                system_prompt: "system".to_string(),
+                input_files_context: String::new(),
+                limits: test_limits(),
+                history: test_history(),
+                cancel: RunCancel::new(),
+                events: crate::agent::AgentEventTx::noop(),
+                home: PathBuf::new(),
+                pinned_files: Vec::new(),
+                resume_messages: Some(resume),
+            })
+            .await;
+
+        assert_eq!(output.stop_reason, StopReason::GoalReached);
+        let lengths = provider.seen_lengths.lock().expect("lengths");
+        assert_eq!(lengths.as_slice(), &[6, 4]);
     }
 }

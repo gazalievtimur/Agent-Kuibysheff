@@ -122,8 +122,8 @@ pub fn setup_rootfs(
     // Writable grants first; read-only binds skip anything already writable so we
     // never remount a write grant MS_RDONLY (EPERM on some tmpfs layouts).
     let mut writable = BTreeSet::new();
-    for path in &request.home_write {
-        let logical = absolute_logical(path)?;
+    for path in crate::request::existing_paths(&request.home_write) {
+        let logical = absolute_logical(&path)?;
         bind_into_root(&new_root, &logical, false)?;
         writable.insert(logical);
     }
