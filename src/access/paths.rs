@@ -362,7 +362,12 @@ pub fn canonical_roots(roots: &[CanonicalRoot]) -> Vec<&Path> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::access::ResolvedAccessPolicy;
+    use crate::access::{
+        AccessPolicyConfig, AccessResolveInput, FilesystemPolicyConfig, ResolvedAccessPolicy,
+        WorkspacePolicyConfig,
+    };
+    use std::fs;
+    use tempfile::tempdir;
 
     #[test]
     fn sibling_prefix_out_does_not_match_outside() {
@@ -409,5 +414,71 @@ mod tests {
             config_dir
         );
         assert_eq!(workspace_root_for_run(&access, cwd, None, None), cwd);
+    }
+
+    #[test]
+    fn workspace_fs_policy_legacy_uses_default_skip_dirs() {
+        let policy = WorkspaceFsPolicy::legacy();
+        assert_eq!(
+            policy.skip_dirs(),
+            [
+                ".git",
+                "node_modules",
+                "target",
+                "logs",
+                ".cursor",
+                ".code-index"
+            ]
+        );
+        assert_eq!(
+            WorkspaceFsPolicy::from_access(&ResolvedAccessPolicy::legacy()).skip_dirs(),
+            policy.skip_dirs()
+        );
+    }
+
+    #[test]
+    fn workspace_fs_policy_without_workspace_uses_default_skip_dirs() {
+        let access = ResolvedAccessPolicy::try_from(crate::access::AccessResolveInput {
+            access: Some(&AccessPolicyConfig::default()),
+            config_dir: Path::new("."),
+        })
+        .expect("strict defaults");
+        let policy = WorkspaceFsPolicy::from_access(&access);
+        assert_eq!(
+            policy.skip_dirs(),
+            [
+                ".git",
+                "node_modules",
+                "target",
+                "logs",
+                ".cursor",
+                ".code-index"
+            ]
+        );
+    }
+
+    #[test]
+    fn workspace_fs_policy_from_access_copies_configured_skip_dirs() {
+        let dir = tempdir().expect("tempdir");
+        fs::create_dir_all(dir.path().join("workspace")).expect("workspace");
+        let access = AccessPolicyConfig {
+            filesystem: FilesystemPolicyConfig {
+                workspace: Some(WorkspacePolicyConfig {
+                    root: dir.path().join("workspace"),
+                    read: vec!["src".to_string()],
+                    skip_dirs: Some(vec!["vendor".to_string()]),
+                }),
+                ..FilesystemPolicyConfig::default()
+            },
+            ..AccessPolicyConfig::default()
+        };
+        let resolved = ResolvedAccessPolicy::try_from(AccessResolveInput {
+            access: Some(&access),
+            config_dir: dir.path(),
+        })
+        .expect("resolve");
+
+        let policy = WorkspaceFsPolicy::from_access(&resolved);
+        assert_eq!(policy.skip_dirs(), ["vendor"]);
     }
 }
