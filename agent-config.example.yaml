@@ -111,7 +111,7 @@ access:
       - home.read
       - home.write
       - home.run
-      - local_tools.search_docs
+      - local_tools.search_in_files
       - local_tools.read_file
 
   filesystem:
@@ -120,9 +120,12 @@ access:
       read: ["in", "out"]
       write: ["out"]
     # Optional workspace research root for local_tools.*
+    # skip_dirs omitted: .git, node_modules, target, logs, .cursor, .code-index
+    # A set list, including [], is used as given. .kuibysheff and protected stay closed.
     # workspace:
     #   root: "."
     #   read: ["src", "docs", "Cargo.toml"]
+    #   skip_dirs: [".git", "node_modules", "target", "logs", ".cursor", ".code-index"]
     # Host dirs allowed for --files (must exist at startup)
     # input_roots: ["./inputs"]
 

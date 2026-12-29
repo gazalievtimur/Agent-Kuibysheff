@@ -12,7 +12,7 @@ kbshff config --project-root . --agent demo tools effective
 
 ## Действия
 
-`access.tools.builtins` перечисляет встроенные действия. То же имя должно стоять в `allowed_tools` умения. Нет имени хотя бы в одном списке — модель его не видит.
+`access.tools.builtins` перечисляет встроенные действия. То же имя должно стоять в `allowed_tools` умения. Нет имени хотя бы в одном списке — модель его не видит. `local_tools.search_docs` — алиас `local_tools.search_in_files`: любое из двух имён открывает оба вызова.
 
 Шаблон `init` открывает `home.list`, `home.read`, `home.write` и `config.*`. `local_tools.*` и `home.run` добавляют отдельно.
 
@@ -24,7 +24,7 @@ access:
       - home.read
       - home.write
       - home.run
-      - local_tools.search_docs
+      - local_tools.search_in_files
       - local_tools.read_file
   filesystem:
     home:
@@ -33,6 +33,7 @@ access:
     workspace:
       root: "."
       read: ["src", "docs"]
+      skip_dirs: [".git", "node_modules", "target", "logs", ".cursor", ".code-index"]
     input_roots: ["./inputs"]
   run:
     programs:
@@ -64,7 +65,7 @@ access:
 
 `filesystem.home.read` и `filesystem.home.write` — префиксы внутри рабочей папки прогона. Шаблон читает `in` и `out` и пишет в `out`. В начале прогона эти каталоги создаются.
 
-`filesystem.workspace` — корень `local_tools`. `root: "."` — каталог конфига. `read` — префиксы внутри корня.
+`filesystem.workspace` — корень `local_tools`. `root: "."` — каталог конфига. `read` — префиксы внутри корня. `skip_dirs` — имена папок, которые поиск пропускает. Поле опущено: `.git`, `node_modules`, `target`, `logs`, `.cursor`, `.code-index`. Заданный список, в том числе пустой, используется как есть. В режиме `legacy` поле задать нельзя, там всегда список по умолчанию. `.kuibysheff` и `protected` закрыты всегда: ни конфиг, ни `include_dirs` их не открывают.
 
 `--home` — относительный путь под `.kuibysheff`, например `homes/demo-task-2`. Абсолютный путь и путь в `protected` отклоняются.
 

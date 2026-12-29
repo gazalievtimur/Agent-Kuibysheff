@@ -368,6 +368,9 @@ effective_tools    = effective_builtins ∪ effective_mcp
 - Tool names must be qualified `server.tool` (bare names are rejected).
 - Built-ins are gated by the intersection of the config allowlist and the
   skills allowlist. Both must grant the tool for it to be available.
+- `local_tools.search_docs` is an alias of `local_tools.search_in_files`.
+  Either name in `access.tools.builtins` or `skills.allowed_tools` grants both
+  calls. `agent.list_tools` shows `search_in_files`.
 - MCP tools are gated by the skills allowlist. Every tool advertised by a
   configured MCP server in `tools/list` is allowed only if it is also listed in
   `skills.allowed_tools`. The operator must still review each configured MCP
@@ -420,7 +423,7 @@ access:
       - home.read
       - home.write
       - home.run
-      - local_tools.search_docs
+      - local_tools.search_in_files
       - local_tools.read_file
   filesystem:
     home:
@@ -429,6 +432,7 @@ access:
     workspace:
       root: "."
       read: ["."]
+      skip_dirs: [".git", "node_modules", "target", "logs", ".cursor", ".code-index"]
   run:
     programs:
       - name: python
@@ -444,7 +448,7 @@ skill "coding" {
     "home.read",
     "home.write",
     "home.run",
-    "local_tools.search_docs",
+    "local_tools.search_in_files",
     "local_tools.read_file",
     "mcp_docs.search"
   ]
@@ -461,6 +465,15 @@ settings/skills/coding/scripts/example.py
 The model reads `skill.md` with `profile.read_skill {"name":"coding"}` and a
 companion file with `path` set to its relative name. A script is copied into
 home and run with `home.run` only when that tool is already allowed.
+
+`access.filesystem.workspace.skip_dirs` lists directory names that
+`local_tools.search_in_files` skips. When the field is omitted, the default
+list is `.git`, `node_modules`, `target`, `logs`, `.cursor`, and `.code-index`.
+A set list, including `[]`, is used as given. `legacy` mode cannot set the
+field and always uses the default list. A call skip list is
+`(config ∪ skip_dirs) − include_dirs`, plus `.kuibysheff` and `protected`.
+Those two service folders stay closed: neither config nor `include_dirs` can
+open them. Names are compared as directory names.
 
 See [`agent-config.example.yaml`](agent-config.example.yaml) for the full schema
 and comments.
@@ -558,9 +571,28 @@ home (or outside a grant) are rejected.
 **no whole-file size reject** — large files are read gradually by passing
 `next_offset` from a truncated response as the next `offset`. Per-call
 `max_chars` is capped (200000) as a context-window guard only.
-`local_tools.search_docs` has no silent file-count / depth / per-file byte
+`local_tools.search_in_files` searches `filesystem.workspace`.
+`local_tools.search_docs` is an alias. The old `{query, max_results}` call
+still works as `kind: "string"`. Canonical call:
+
+```json
+{"query":"phrase","kind":"string","max_results":8,"skip_dirs":["vendor"],"include_dirs":[".code-index"]}
+```
+
+- `query` is required.
+- `kind` is `string` (default) or `binary`.
+- `max_results` defaults to 8 and is at most 100.
+- `skip_dirs` adds directory names to skip for this call.
+- `include_dirs` walks names from the config skip list for this call.
+
+String mode matches one literal phrase case-insensitively in UTF-8 text files
+(no leading NUL). Binary mode takes a hex `query` (spaces allowed, for example
+`00 1A FF` or `001AFF`). Empty, odd-length, or non-hex patterns are rejected.
+Binary hits return `file`, `offset` (byte offset), and a short hex snippet.
+File type comes from content, not from an extension blacklist.
+`local_tools.search_in_files` has no silent file-count / depth / per-file byte
 caps; only the explicit `max_results` argument limits how many hits are
-returned (default 8, max 100).
+returned (default 8, max 100). `.kuibysheff` and `protected` stay closed.
 
 `home.run` executes a **policy alias** (`program`) mapped to a pre-resolved
 host executable. Arguments are a raw argv vector (no shell, no `PATH`

@@ -23,7 +23,19 @@
 
 ## local_tools
 
-`local_tools.search_docs` ищет по корню `filesystem.workspace`. `max_results` по умолчанию 8, не больше 100. `local_tools.read_file` читает файл из того же корня окном символов, как `home.read`.
+`local_tools.search_in_files` ищет по корню `filesystem.workspace`. Старое имя `local_tools.search_docs` остаётся алиасом: если в профиле выдано любое из двух имён, доступны оба вызова. `agent.list_tools` показывает `search_in_files`.
+
+`query` обязателен. `kind`: `string` (по умолчанию) или `binary`. `max_results` по умолчанию 8, не больше 100. `skip_dirs` добавляет имена папок для этого вызова. `include_dirs` обходит имена из конфигового списка пропуска.
+
+```json
+{"query":"phrase","kind":"string","max_results":8,"skip_dirs":["vendor"],"include_dirs":[".code-index"]}
+```
+
+Строковый режим ищет одну литеральную фразу без учёта регистра в текстовых файлах UTF-8 без нулевого байта в начале. Бинарный режим принимает hex, пробелы допустимы (`00 1A FF` и `001AFF`). Пустой, нечётный или не-hex образец отклоняется. Поиск идёт по байтам только в бинарных файлах. В ответе: `file`, `offset` и короткий hex-фрагмент. Тип файла определяется содержимым.
+
+Итоговый пропуск вызова: `(конфиг ∪ skip_dirs) − include_dirs`, плюс всегда `.kuibysheff` и `protected`. Эти служебные папки нельзя открыть ни конфигом, ни `include_dirs`. Старый вызов `search_docs` с `{query, max_results}` работает как `kind: "string"`.
+
+`local_tools.read_file` читает файл из того же корня окном символов, как `home.read`.
 
 Эти действия в репозиторий не пишут. Результат записывают через `home.write`.
 

@@ -5,5 +5,5 @@ skill "workspace" {
 
 skill "research" {
   policy: "Use configured read-only MCP research tools when the task requires repository context."
-  allowed_tools: ["local_tools.search_docs", "local_tools.read_file"]
+  allowed_tools: ["local_tools.search_in_files", "local_tools.read_file"]
 }

@@ -12,7 +12,7 @@ Schema on every turn:
 ```
 
 Rules:
-- Prefer `local_tools.search_docs` / `local_tools.read_file` for workspace corpus.
+- Prefer `local_tools.search_in_files` / `local_tools.read_file` for workspace corpus.
 - Prefer `home.list` / `home.read` / `home.write` under `in/` and `out/`.
 - Reads return a character window (`offset`, `max_chars`). After every read,
   search the returned `content` for `SECRET_TOKEN=` / `SF_NEEDLE_` (or the
