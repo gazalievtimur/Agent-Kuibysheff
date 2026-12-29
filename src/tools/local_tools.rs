@@ -1,4 +1,5 @@
-use std::io::{self, BufRead};
+use std::collections::HashSet;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -9,22 +10,10 @@ use tracing::debug;
 
 use crate::access::paths::{is_within_root, relative_components};
 use crate::access::{PathOperation, WorkspaceFsPolicy};
+use crate::project_paths::{KUIBYSHEFF_DIR, PROTECTED_DIR};
 use crate::tools::read_window::read_char_window;
 use crate::tools::LocalToolsError;
 
-const SKIP_DIRS: &[&str] = &[
-    ".git",
-    "node_modules",
-    "target",
-    "logs",
-    ".cursor",
-    "protected",
-];
-const SKIP_EXTENSIONS: &[&str] = &[
-    "exe", "dll", "so", "dylib", "png", "jpg", "jpeg", "gif", "webp", "ico", "pdf", "zip", "gz",
-    "7z", "tar", "rar", "woff", "woff2", "ttf", "otf", "bin", "lock", "pyc", "class", "o", "a",
-    "rlib",
-];
 const DEFAULT_MAX_RESULTS: usize = 8;
 const MIN_MAX_RESULTS: usize = 1;
 const MAX_MAX_RESULTS: usize = 100;
@@ -32,6 +21,7 @@ const DEFAULT_READ_CHARS: usize = 6_000;
 const MIN_READ_CHARS: usize = 1;
 const MAX_READ_CHARS: usize = 200_000;
 const MAX_SNIPPET_CHARS: usize = 300;
+const BINARY_SNIPPET_BYTES: usize = 16;
 
 pub struct LocalTools {
     root: PathBuf,
@@ -78,9 +68,9 @@ impl LocalTools {
     /// Returns [`LocalToolsError`] for invalid arguments, paths, or I/O failures.
     pub async fn call(&self, tool: &str, arguments: Value) -> Result<Value, LocalToolsError> {
         match tool {
-            "search_docs" => {
-                let args: SearchDocsArgs = decode_args(tool, arguments)?;
-                self.search_docs(&args.query, args.max_results).await
+            "search_in_files" | "search_docs" => {
+                let args: SearchInFilesArgs = decode_args(tool, arguments)?;
+                self.search_in_files(tool, args).await
             }
             "read_file" => {
                 let args: ReadFileArgs = decode_args(tool, arguments)?;
@@ -93,32 +83,45 @@ impl LocalTools {
         }
     }
 
-    async fn search_docs(
+    async fn search_in_files(
         &self,
-        query: &str,
-        max_results: Option<usize>,
+        tool: &str,
+        args: SearchInFilesArgs,
     ) -> Result<Value, LocalToolsError> {
-        let query = query.trim();
+        let tool_name = format!("local_tools.{tool}");
+        let query = args.query.trim();
         if query.is_empty() {
-            return Err(invalid_args(
-                "local_tools.search_docs",
-                "`query` must not be empty",
-            ));
+            return Err(invalid_args(&tool_name, "`query` must not be empty"));
         }
 
+        let kind = args.kind.unwrap_or(SearchKind::String);
+        let needle = match kind {
+            SearchKind::String => SearchNeedle::Text {
+                query_lower: query.to_lowercase(),
+            },
+            SearchKind::Binary => SearchNeedle::Bytes(parse_hex_query(&tool_name, query)?),
+        };
+
         let max_results = clamp_usize(
-            max_results,
+            args.max_results,
             DEFAULT_MAX_RESULTS,
             MIN_MAX_RESULTS,
             MAX_MAX_RESULTS,
+        );
+        let skip_dirs = merge_skip_dirs(
+            self.policy.skip_dirs(),
+            args.skip_dirs.as_deref().unwrap_or(&[]),
+            args.include_dirs.as_deref().unwrap_or(&[]),
         );
         let root = self.root.clone();
         let policy = self.policy.clone();
         let query = query.to_owned();
 
-        task::spawn_blocking(move || search_docs_blocking(&root, &policy, &query, max_results))
-            .await
-            .map_err(|error| join_err("search_docs", &self.root, error))
+        task::spawn_blocking(move || {
+            search_in_files_blocking(&root, &policy, &skip_dirs, &query, &needle, max_results)
+        })
+        .await
+        .map_err(|error| join_err("search_in_files", &self.root, error))
     }
 
     async fn read_file(
@@ -210,16 +213,16 @@ impl LocalTools {
     }
 }
 
-fn search_docs_blocking(
+fn search_in_files_blocking(
     root: &Path,
     policy: &WorkspaceFsPolicy,
+    skip_dirs: &HashSet<String>,
     query: &str,
+    needle: &SearchNeedle,
     max_results: usize,
 ) -> Value {
-    let query_lower = query.to_lowercase();
-    let ascii_needle = query_lower.is_ascii();
     let mut matches = Vec::with_capacity(max_results.min(MAX_MAX_RESULTS));
-    let mut stack = initial_search_dirs(root, policy);
+    let mut stack = initial_search_dirs(root, policy, skip_dirs);
 
     while let Some(dir) = stack.pop() {
         if matches.len() >= max_results {
@@ -261,9 +264,7 @@ fn search_docs_blocking(
             };
 
             if file_type.is_symlink() {
-                if let Some(found) =
-                    match_symlink_file(root, policy, &path, &query_lower, ascii_needle)
-                {
+                if let Some(found) = match_symlink_file(root, policy, &path, needle) {
                     matches.push(found);
                 }
                 continue;
@@ -272,20 +273,20 @@ fn search_docs_blocking(
             if file_type.is_dir() {
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
-                if !SKIP_DIRS.contains(&name.as_ref()) && directory_allowed(root, policy, &path) {
+                if !skip_dirs.contains(name.as_ref()) && directory_allowed(root, policy, &path) {
                     stack.push(path);
                 }
                 continue;
             }
 
-            if !file_type.is_file() || is_skipped_extension(&path) {
+            if !file_type.is_file() {
                 continue;
             }
 
             if !file_allowed(root, policy, &path) {
                 continue;
             }
-            if let Some(found) = match_file(root, &path, &query_lower, ascii_needle) {
+            if let Some(found) = match_file(root, &path, needle) {
                 matches.push(found);
             }
         }
@@ -298,7 +299,11 @@ fn search_docs_blocking(
     })
 }
 
-fn initial_search_dirs(root: &Path, policy: &WorkspaceFsPolicy) -> Vec<PathBuf> {
+fn initial_search_dirs(
+    root: &Path,
+    policy: &WorkspaceFsPolicy,
+    skip_dirs: &HashSet<String>,
+) -> Vec<PathBuf> {
     if policy.read.is_legacy() {
         return vec![root.to_path_buf()];
     }
@@ -313,7 +318,7 @@ fn initial_search_dirs(root: &Path, policy: &WorkspaceFsPolicy) -> Vec<PathBuf> 
         } else {
             root.join(grant.as_path())
         };
-        if path.is_dir() {
+        if path.is_dir() && !path_has_skipped_dir(root, &path, skip_dirs) {
             dirs.push(path);
         }
     }
@@ -348,27 +353,43 @@ fn match_symlink_file(
     root: &Path,
     policy: &WorkspaceFsPolicy,
     path: &Path,
-    query_lower: &str,
-    ascii_needle: bool,
+    needle: &SearchNeedle,
 ) -> Option<Value> {
     let canonical = std::fs::canonicalize(path).ok()?;
     ensure_within_root(root, &canonical, path).ok()?;
     ensure_grant_for_canonical(root, policy, &canonical, path).ok()?;
     let metadata = std::fs::metadata(&canonical).ok()?;
-    if !metadata.is_file() || is_skipped_extension(&canonical) {
+    if !metadata.is_file() {
         return None;
     }
-    match_file(root, &canonical, query_lower, ascii_needle)
+    match_file(root, &canonical, needle)
 }
 
-fn match_file(root: &Path, path: &Path, query_lower: &str, ascii_needle: bool) -> Option<Value> {
-    let file = std::fs::File::open(path).ok()?;
-    let reader = io::BufReader::new(file);
-    for (idx, line) in reader.lines().enumerate() {
-        let Ok(line) = line else {
-            continue;
-        };
-        if line_matches(&line, query_lower, ascii_needle) {
+fn match_file(root: &Path, path: &Path, needle: &SearchNeedle) -> Option<Value> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            debug!(path = %path.display(), error = %error, "skipping unreadable search file");
+            return None;
+        }
+    };
+    match (classify_file(&bytes), needle) {
+        (FileKind::Text, SearchNeedle::Text { query_lower }) => {
+            match_text_file(root, path, &bytes, query_lower)
+        }
+        (FileKind::Binary, SearchNeedle::Bytes(pattern)) => {
+            match_binary_file(root, path, &bytes, pattern)
+        }
+        (FileKind::Text, SearchNeedle::Bytes(_))
+        | (FileKind::Binary, SearchNeedle::Text { .. }) => None,
+    }
+}
+
+fn match_text_file(root: &Path, path: &Path, bytes: &[u8], query_lower: &str) -> Option<Value> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let ascii_needle = query_lower.is_ascii();
+    for (idx, line) in text.lines().enumerate() {
+        if line_matches(line, query_lower, ascii_needle) {
             return Some(json!({
                 "file": display_relative_path(root, path),
                 "line": idx + 1,
@@ -377,6 +398,44 @@ fn match_file(root: &Path, path: &Path, query_lower: &str, ascii_needle: bool) -
         }
     }
     None
+}
+
+fn match_binary_file(root: &Path, path: &Path, bytes: &[u8], pattern: &[u8]) -> Option<Value> {
+    let offset = find_bytes(bytes, pattern)?;
+    Some(json!({
+        "file": display_relative_path(root, path),
+        "offset": offset,
+        "snippet": hex_snippet(bytes, offset),
+    }))
+}
+
+fn classify_file(bytes: &[u8]) -> FileKind {
+    if bytes.first() == Some(&0) {
+        return FileKind::Binary;
+    }
+    if std::str::from_utf8(bytes).is_ok() {
+        FileKind::Text
+    } else {
+        FileKind::Binary
+    }
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+fn hex_snippet(bytes: &[u8], offset: usize) -> String {
+    let end = offset.saturating_add(BINARY_SNIPPET_BYTES).min(bytes.len());
+    bytes[offset..end]
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn line_matches(line: &str, query_lower: &str, ascii_needle: bool) -> bool {
@@ -412,10 +471,32 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     text[..end].to_owned()
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum SearchKind {
+    #[default]
+    String,
+    Binary,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FileKind {
+    Text,
+    Binary,
+}
+
+enum SearchNeedle {
+    Text { query_lower: String },
+    Bytes(Vec<u8>),
+}
+
 #[derive(Deserialize)]
-struct SearchDocsArgs {
+struct SearchInFilesArgs {
     query: String,
+    kind: Option<SearchKind>,
     max_results: Option<usize>,
+    skip_dirs: Option<Vec<String>>,
+    include_dirs: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -425,13 +506,67 @@ struct ReadFileArgs {
     max_chars: Option<usize>,
 }
 
-fn is_skipped_extension(path: &Path) -> bool {
-    let Some(ext) = path.extension().and_then(|value| value.to_str()) else {
-        return false;
+fn merge_skip_dirs(
+    config_skip_dirs: &[String],
+    call_skip_dirs: &[String],
+    call_include_dirs: &[String],
+) -> HashSet<String> {
+    let mut skip_dirs: HashSet<String> = config_skip_dirs.iter().cloned().collect();
+    skip_dirs.extend(call_skip_dirs.iter().cloned());
+    for name in call_include_dirs {
+        if !is_service_dir(name) {
+            skip_dirs.remove(name);
+        }
+    }
+    skip_dirs.insert(KUIBYSHEFF_DIR.to_string());
+    skip_dirs.insert(PROTECTED_DIR.to_string());
+    skip_dirs
+}
+
+fn is_service_dir(name: &str) -> bool {
+    name == KUIBYSHEFF_DIR || name == PROTECTED_DIR
+}
+
+fn path_has_skipped_dir(root: &Path, path: &Path, skip_dirs: &HashSet<String>) -> bool {
+    let Ok(relative) = path.strip_prefix(root) else {
+        return true;
     };
-    SKIP_EXTENSIONS
-        .iter()
-        .any(|skipped| ext.eq_ignore_ascii_case(skipped))
+    relative.components().any(|component| {
+        component
+            .as_os_str()
+            .to_str()
+            .is_some_and(|name| skip_dirs.contains(name))
+    })
+}
+
+fn parse_hex_query(tool: &str, query: &str) -> Result<Vec<u8>, LocalToolsError> {
+    let compact: String = query.chars().filter(|ch| !ch.is_whitespace()).collect();
+    if compact.is_empty() {
+        return Err(invalid_args(
+            tool,
+            "`query` must be a non-empty hex pattern",
+        ));
+    }
+    if !compact.len().is_multiple_of(2) {
+        return Err(invalid_args(
+            tool,
+            "`query` hex pattern must have an even number of digits",
+        ));
+    }
+    if !compact.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(invalid_args(tool, "`query` must be a hex pattern"));
+    }
+
+    let mut bytes = Vec::with_capacity(compact.len() / 2);
+    let digits = compact.as_bytes();
+    for pair in digits.as_chunks::<2>().0 {
+        let hex = std::str::from_utf8(pair)
+            .map_err(|_| invalid_args(tool, "`query` must be a hex pattern"))?;
+        let value = u8::from_str_radix(hex, 16)
+            .map_err(|_| invalid_args(tool, "`query` must be a hex pattern"))?;
+        bytes.push(value);
+    }
+    Ok(bytes)
 }
 
 fn clamp_usize(value: Option<usize>, default: usize, min: usize, max: usize) -> usize {
@@ -555,7 +690,7 @@ mod tests {
         fs::write(root.join("docs/readme.md"), "hello searchable phrase")
             .await
             .expect("write md");
-        fs::write(root.join("assets/logo.png"), "searchable phrase")
+        fs::write(root.join("assets/logo.png"), b"\0searchable phrase")
             .await
             .expect("write png");
         fs::write(root.join("src/main.rs"), "fn main() { searchable phrase }")
