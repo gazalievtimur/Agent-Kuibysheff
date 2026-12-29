@@ -547,7 +547,7 @@ fn parse_hex_query(tool: &str, query: &str) -> Result<Vec<u8>, LocalToolsError> 
             "`query` must be a non-empty hex pattern",
         ));
     }
-    if compact.len() % 2 != 0 {
+    if !compact.len().is_multiple_of(2) {
         return Err(invalid_args(
             tool,
             "`query` hex pattern must have an even number of digits",
