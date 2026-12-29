@@ -36,6 +36,9 @@ pub enum Error {
     Decode(#[from] serde_json::Error),
     #[error("provider response has no choices")]
     EmptyChoices,
+    /// The request was rejected before it was sent because attachments cannot be shown to the model.
+    #[error("{message}")]
+    Attachments { message: String },
 }
 
 impl Error {
@@ -92,10 +95,19 @@ pub enum ChatRole {
     Assistant,
 }
 
+pub use kbshff_attachments::{Attachment, AttachmentKind};
+
+/// A message that has neither text nor attachments.
+#[derive(Debug, Error)]
+#[error("chat message needs text or at least one attachment")]
+pub struct EmptyChatMessage;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub role: ChatRole,
     pub content: Arc<str>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
 }
 
 impl ChatMessage {
@@ -104,7 +116,29 @@ impl ChatMessage {
         Self {
             role,
             content: content.into(),
+            attachments: Vec::new(),
         }
+    }
+
+    /// Builds a message that may contain only attachments.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EmptyChatMessage`] when both the text and the attachment list are empty.
+    pub fn with_attachments(
+        role: ChatRole,
+        content: impl Into<Arc<str>>,
+        attachments: Vec<Attachment>,
+    ) -> Result<Self, EmptyChatMessage> {
+        let content = content.into();
+        if content.is_empty() && attachments.is_empty() {
+            return Err(EmptyChatMessage);
+        }
+        Ok(Self {
+            role,
+            content,
+            attachments,
+        })
     }
 }
 
@@ -164,6 +198,8 @@ pub trait ModelClient: Send + Sync {
                     billable_metrics,
                     reported_cost: None,
                     error: None,
+                    finish_reason: None,
+                    native_tool_calls: None,
                 };
                 Ok(AccountedModelResponse {
                     response,

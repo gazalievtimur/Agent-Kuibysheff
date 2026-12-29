@@ -23,7 +23,7 @@
 
 ## local_tools
 
-`local_tools.search_docs` ищет по корню `filesystem.workspace`. `max_results` по умолчанию 8, не больше 100. `local_tools.read_file` читает файл из того же корня окном символов, как `home.read`.
+`home.list` и `home.read` читают рабочую папку прогона: `in/`, `out/`, `notes/`. `local_tools.search_docs` и `local_tools.read_file` читают корень `filesystem.workspace`. Поиск — подстрока без учёта регистра по строкам файлов workspace; `query` — одна литеральная фраза. `max_results` по умолчанию 8, не больше 100. MCP-инструмент ищет только в корпусе своего сервера.
 
 Эти действия в репозиторий не пишут. Результат записывают через `home.write`.
 

@@ -60,7 +60,10 @@ side effects that already started may still finish.
 `provider.history` controls how much chat context is sent to the model on each
 step: after a fixed prefix (system prompt + initial user message), only the
 newest `max_tail_messages` turns are kept, and the whole window is capped at
-`max_chars` UTF-8 characters. Defaults are `30` / `200000`. These knobs belong
+`max_chars` UTF-8 characters. Defaults are `30` / `200000`. Before dropping
+turns, the engine strips successful `home.write` bodies immediately, and when
+over budget removes older `thought` fields and shrinks large tool results.
+Saved `chat_history.json` uses the same compacted window. These knobs belong
 with the model because larger context windows need a larger working history;
 they are independent of `limits.max_tokens`.
 `context.pinned_files` lists home-relative paths (for example
@@ -129,6 +132,7 @@ kbshff a2a \
   [--bind 127.0.0.1:8787] \
   [--public-url http://127.0.0.1:8787] \
   [--token-env A2A_TOKEN] \
+  [--allow-unauthenticated-external] \
   [--max-iterations N] \
   [--max-tokens N] \
   [--max-duration-sec N] \
@@ -313,14 +317,24 @@ Peer A2A client  ←GET /.well-known/agent-card.json→       kbshff a2a
 
 Defaults:
 
-- `--bind 127.0.0.1:8787` (loopback only; do not bind `0.0.0.0` without a
-  reverse proxy and auth)
+- `--bind 127.0.0.1:8787` by default. Only loopback (`127.0.0.0/8` and `::1`)
+  can run without a token by default. All other addresses, including private,
+  wildcard (`0.0.0.0`, `::`) and IPv4-mapped IPv6 addresses, require a token.
 - `--public-url` defaults to `http://{bind}` and is written into
   `supportedInterfaces`
 - `--token-env <VAR>`: require `Authorization: Bearer` on `/jsonrpc` and
   `/rest`; empty/missing env fails startup. The Agent Card stays public and
-  declares the HTTP bearer scheme. Without `--token-env`, only loopback use
-  is intended.
+  declares the HTTP bearer scheme. Values are trimmed; whitespace-only values
+  also fail startup. Token values are never included in startup diagnostics.
+- `--allow-unauthenticated-external`: explicitly permit non-loopback startup
+  without a token, with a warning. Use only with external access protection.
+  A configured token still applies; an invalid token variable still fails
+  startup, even with this flag.
+- Unsafe external startup fails before profile loading and listener binding,
+  with a nonzero exit code. Migrate existing external deployments by setting
+  `--token-env`, binding to loopback, or explicitly using the exception above.
+  `--public-url` does not affect this check. A proxy or tunnel exposing a
+  loopback listener requires separate access protection.
 
 Task semantics:
 
@@ -497,6 +511,28 @@ Under `access.mode: legacy` the CLI permits access anywhere below home, but
 never outside it. Under strict `access`, only the configured home read/write
 prefixes are available.
 
+Studio Chat and `kbshff run` may also use:
+
+```text
+home/
+  logs/chat_history.json
+  attachments/<id>/blob
+  attachments/<id>/meta.json
+  attachments/manifests/<run-id>.json
+```
+
+There are three separate facts about a file:
+
+- stored: the blob is in `attachments/<id>/` and the history records metadata only;
+- tool-readable: the home access policy grants a read of that relative path;
+- model-visible: `provider.vision.enabled` is true and the sniffed type is listed.
+
+`--files` still means UTF-8 text pasted into the prompt. `--attachment` copies
+a file into this store. Images are sent as Chat Completions `image_url` data
+URLs only when vision is enabled. PDF, ZIP, and other binaries are not unpacked
+and are not sent as provider file parts. SVG and HTML are downloadable bytes,
+not active content. `chat_history.json` is not a portable archive of the blobs.
+
 For a successful coding task, the agent must produce `out/manifest.json`:
 
 ```json
@@ -558,9 +594,11 @@ home (or outside a grant) are rejected.
 **no whole-file size reject** — large files are read gradually by passing
 `next_offset` from a truncated response as the next `offset`. Per-call
 `max_chars` is capped (200000) as a context-window guard only.
-`local_tools.search_docs` has no silent file-count / depth / per-file byte
-caps; only the explicit `max_results` argument limits how many hits are
-returned (default 8, max 100).
+`local_tools.search_docs` searches files under the workspace root by
+case-insensitive substring. It does not search the agent home. `query` is one
+literal phrase matched against a file line. There are no silent file-count /
+depth / per-file byte caps; only the explicit `max_results` argument limits
+how many hits are returned (default 8, max 100).
 
 `home.run` executes a **policy alias** (`program`) mapped to a pre-resolved
 host executable. Arguments are a raw argv vector (no shell, no `PATH`

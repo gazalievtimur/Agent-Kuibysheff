@@ -1,6 +1,12 @@
 [workspace]
 resolver = "2"
-members = [".", "crates/sandbox-linux", "crates/sandbox-windows", "crates/kbshff-studio"]
+members = [
+    ".",
+    "crates/sandbox-linux",
+    "crates/sandbox-windows",
+    "crates/kbshff-studio",
+    "crates/kbshff-attachments",
+]
 
 [workspace.dependencies]
 sandbox-linux = { path = "crates/sandbox-linux" }
@@ -45,12 +51,17 @@ tokio-util = { version = "0.7", features = ["compat"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
 url = "2"
 sha2 = "0.11"
+kbshff-attachments = { path = "crates/kbshff-attachments" }
 base64 = "0.23"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 sandbox-linux = { workspace = true }
 rust_decimal = { version = "1.42.1", features = ["serde"] }
+cap-std = "3.4.6"
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 sandbox-windows = { workspace = true }
@@ -67,6 +78,15 @@ unsafe_code = "forbid"
 all = { level = "warn", priority = -1 }
 # Keep the agent crate actionable under `-D warnings` without drowning in pedantic noise.
 pedantic = { level = "allow", priority = -1 }
+
+# Dev builds: keep useful backtraces for our crates, but drop DWARF for
+# dependencies — we don't step into third-party code, and it dominates
+# target/debug disk use (deps + incremental).
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 [profile.release]
 opt-level = 3

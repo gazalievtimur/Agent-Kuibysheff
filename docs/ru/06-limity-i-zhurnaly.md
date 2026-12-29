@@ -17,7 +17,7 @@ kbshff run --project-root . --agent demo --prompt "Коротко опиши REA
 
 ## История
 
-`provider.history` задаёт хвост диалога для следующего запроса. После поручения и исходного задания остаются последние `max_tail_messages` реплик, весь кусок ограничен `max_chars`. По умолчанию 30 и 200000. Это не `limits.max_tokens`.
+`provider.history` задаёт хвост диалога для следующего запроса. После поручения и исходного задания остаются последние `max_tail_messages` реплик, весь кусок ограничен `max_chars`. По умолчанию 30 и 200000. Это не `limits.max_tokens`. После успешного `home.write` тело файла сразу убирается из истории; при упирании в бюджет сначала сжимают старые `thought` и крупные `tool_result`, затем отбрасывают или обрезают реплики как раньше. `chat_history.json` хранит то же сжатое окно, что видит модель.
 
 `provider.effort` уходит как `reasoning_effort`. `provider.thinking` уходит как `thinking`, в том числе явное `false`. Незаданные поля не отправляются.
 
@@ -61,7 +61,7 @@ context:
 
 Каталог меняют через `AGENT_LOG_DIR` или `logging.sink.path`. `logging.sink.type` в этом выпуске — `file`.
 
-Полный диалог включают флагом или `logging.enable_chat_history`:
+Сохранение диалога (сжатое окно) включают флагом или `logging.enable_chat_history`:
 
 ```powershell
 kbshff run --project-root . --agent demo --prompt "Продолжи черновик" --save-chat-history

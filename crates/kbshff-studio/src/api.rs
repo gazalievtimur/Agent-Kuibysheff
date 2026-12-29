@@ -26,7 +26,7 @@ use crate::server::StudioState;
 const STUDIO_HEADER: &str = "x-kbshff-studio";
 const MAX_LOG_TAIL_BYTES: u64 = 256 * 1024;
 
-fn err(status: StatusCode, message: impl Into<String>) -> Response {
+pub(crate) fn err(status: StatusCode, message: impl Into<String>) -> Response {
     (
         status,
         Json(json!({
@@ -36,14 +36,14 @@ fn err(status: StatusCode, message: impl Into<String>) -> Response {
         .into_response()
 }
 
-fn studio_header_ok(headers: &HeaderMap) -> bool {
+pub(crate) fn studio_header_ok(headers: &HeaderMap) -> bool {
     headers
         .get(STUDIO_HEADER)
         .and_then(|value| value.to_str().ok())
         == Some("1")
 }
 
-fn reject_missing_studio_header() -> Response {
+pub(crate) fn reject_missing_studio_header() -> Response {
     err(
         StatusCode::FORBIDDEN,
         "missing or invalid X-Kbshff-Studio header",
@@ -490,8 +490,12 @@ async fn get_chat(
         Ok(path) => path,
         Err(message) => return err(StatusCode::BAD_REQUEST, message),
     };
+    let home = match crate::jobs::agent_home(&state.project_root, &agent_id) {
+        Ok(home) => home,
+        Err(message) => return err(StatusCode::BAD_REQUEST, message),
+    };
     match tokio::fs::read(&path).await {
-        Ok(bytes) => match parse_chat_history(&bytes) {
+        Ok(bytes) => match parse_chat_history(&bytes, &home) {
             Ok(value) => Json(value).into_response(),
             Err(message) => err(StatusCode::BAD_REQUEST, message),
         },
@@ -520,13 +524,17 @@ async fn delete_chat(
         Ok(path) => path,
         Err(message) => return err(StatusCode::BAD_REQUEST, message),
     };
-    match tokio::fs::remove_file(&path).await {
-        Ok(()) => Json(json!({ "ok": true })).into_response(),
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
-            Json(json!({ "ok": true })).into_response()
-        }
-        Err(source) => err(StatusCode::BAD_REQUEST, source.to_string()),
+    let removed = match tokio::fs::remove_file(&path).await {
+        Ok(()) => true,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => false,
+        Err(source) => return err(StatusCode::BAD_REQUEST, source.to_string()),
+    };
+    if let Ok(home) = crate::jobs::agent_home(&state.project_root, &agent_id) {
+        let active = state.jobs.active_attachment_ids().await;
+        let _ = kbshff_attachments::sweep(&home, &path, &active, std::time::SystemTime::now());
     }
+    let _ = removed;
+    Json(json!({ "ok": true })).into_response()
 }
 
 fn chat_history_file(state: &StudioState, agent_id: &str) -> Result<PathBuf, String> {
@@ -537,12 +545,12 @@ fn chat_history_file(state: &StudioState, agent_id: &str) -> Result<PathBuf, Str
     Ok(path)
 }
 
-fn parse_chat_history(bytes: &[u8]) -> Result<Value, String> {
+fn parse_chat_history(bytes: &[u8], home: &std::path::Path) -> Result<Value, String> {
     let value: Value = serde_json::from_slice(bytes)
         .map_err(|source| format!("invalid chat history: {source}"))?;
     let schema = value.get("schema_version").and_then(Value::as_u64);
-    if schema != Some(2) {
-        return Err("unsupported chat history schema_version (expected 2)".to_string());
+    if !matches!(schema, Some(2 | 3)) {
+        return Err("unsupported chat history schema_version (expected 2 or 3)".to_string());
     }
     let messages = value
         .get("messages")
@@ -558,7 +566,12 @@ fn parse_chat_history(bytes: &[u8]) -> Result<Value, String> {
             .get("content")
             .and_then(Value::as_str)
             .ok_or_else(|| "chat message content must be a string".to_string())?;
-        out.push(json!({ "role": role, "content": content }));
+        let mut rendered = json!({ "role": role, "content": content });
+        let attachments = crate::attachments::message_attachments(message, home);
+        if !attachments.is_empty() {
+            rendered["attachments"] = Value::Array(attachments);
+        }
+        out.push(rendered);
     }
     let mut body = json!({ "messages": out });
     for key in ["result", "stop_reason", "usage"] {
@@ -768,6 +781,16 @@ pub fn router(state: StudioState) -> axum::Router {
         .route("/api/agents/{id}/mcp/discover", post(mcp_discover))
         .route("/api/agents/{id}/mcp/call", post(mcp_call))
         .route("/api/agents/{id}/runs", post(start_run))
+        .route(
+            "/api/agents/{id}/attachments",
+            post(crate::attachments::upload_attachment)
+                .layer(axum::extract::DefaultBodyLimit::max(22 * 1024 * 1024)),
+        )
+        .route(
+            "/api/agents/{id}/attachments/{attachment_id}",
+            get(crate::attachments::download_attachment)
+                .delete(crate::attachments::delete_attachment),
+        )
         .route("/api/agents/{id}/chat", get(get_chat).delete(delete_chat))
         .route("/api/agents/{id}/out", get(list_out))
         .route("/api/agents/{id}/out/{name}", get(get_out_file))

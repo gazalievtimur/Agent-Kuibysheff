@@ -64,6 +64,9 @@ pub struct AgentPromptArgs {
     pub prompt: String,
     pub run_id: Option<String>,
     pub files: Vec<PathBuf>,
+    pub attachments_manifest: Option<PathBuf>,
+    pub attachment_paths: Vec<PathBuf>,
+    pub images_as_files: bool,
     pub max_iterations: Option<u32>,
     pub max_tokens: Option<u64>,
     pub max_duration_sec: Option<u64>,
@@ -92,6 +95,9 @@ impl TryFrom<RunArgs> for AgentPromptArgs {
             prompt: cli.prompt,
             run_id: cli.run_id,
             files: cli.files,
+            attachments_manifest: cli.attachments_manifest,
+            attachment_paths: cli.attachment,
+            images_as_files: cli.images_as_files,
             max_iterations: cli.max_iterations,
             max_tokens: cli.max_tokens,
             max_duration_sec: cli.max_duration_sec,
@@ -575,7 +581,8 @@ pub async fn run_agent_prompt(args: AgentPromptArgs) -> Result<RunOutput> {
     } else {
         None
     };
-    if args.prompt.trim().is_empty() && resume_messages.is_none() {
+    let attachments = load_turn_attachments(&args).await?;
+    if args.prompt.trim().is_empty() && resume_messages.is_none() && attachments.is_empty() {
         bail!("prompt must not be empty");
     }
     let run_id = args.run_id.clone().unwrap_or_else(generate_run_id);
@@ -617,6 +624,7 @@ pub async fn run_agent_prompt(args: AgentPromptArgs) -> Result<RunOutput> {
     let run_cancel = args.cancel;
 
     let home_policy = HomeFsPolicy::from_access(&access_policy);
+    let attachment_note = crate::attachments::prompt_block(&attachments, &home_policy);
     let sandbox = Arc::new(SandboxRunner::platform_default());
     let home = HomeFs::new(&args.home, home_policy, sandbox, run_cancel.clone())
         .await
@@ -732,7 +740,7 @@ pub async fn run_agent_prompt(args: AgentPromptArgs) -> Result<RunOutput> {
     )
     .await?;
 
-    let provider = OpenAiCompatClient::new_with_accounting(
+    let mut provider = OpenAiCompatClient::new_with_accounting(
         cfg.provider.clone(),
         ProviderAccountingOptions {
             provider_id: cfg.billing.provider_id.clone(),
@@ -742,6 +750,7 @@ pub async fn run_agent_prompt(args: AgentPromptArgs) -> Result<RunOutput> {
         },
     )
     .context("initializing provider")?;
+    provider.set_run_attachments(args.home.clone(), args.images_as_files);
     let skill_library = SkillLibrary::new(settings.skill_packages.clone());
     let mcp_descriptors = mcp
         .list_tool_descriptors()
@@ -805,8 +814,35 @@ pub async fn run_agent_prompt(args: AgentPromptArgs) -> Result<RunOutput> {
             home: args.home.clone(),
             pinned_files: cfg.context.pinned_files.clone(),
             resume_messages,
+            attachments,
+            attachment_note,
         })
         .await)
+}
+
+async fn load_turn_attachments(args: &AgentPromptArgs) -> Result<Vec<crate::provider::Attachment>> {
+    let home = args.home.clone();
+    let manifest = args.attachments_manifest.clone();
+    let paths = args.attachment_paths.clone();
+    let agent_id = args.agent_id.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut attachments = Vec::new();
+        if let Some(path) = manifest {
+            let loaded = kbshff_attachments::load_manifest(&home, &path, &agent_id)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            attachments.extend(loaded);
+        }
+        for path in paths {
+            let copied = kbshff_attachments::ingest_path(&home, &path, None)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            attachments.push(copied);
+        }
+        kbshff_attachments::check_message_limits(&attachments)
+            .map_err(|error| anyhow::anyhow!(error))?;
+        Ok(attachments)
+    })
+    .await
+    .context("loading attachments")?
 }
 
 async fn load_resume_messages(

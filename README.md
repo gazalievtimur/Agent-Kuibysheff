@@ -166,7 +166,24 @@ kbshff a2a \
   [--token-env A2A_TOKEN]
 ```
 
-Serves Agent Card + JSON-RPC/REST for A2A 1.0. Defaults to loopback. See
+Serves Agent Card + JSON-RPC/REST for A2A 1.0. Loopback works without a token:
+
+```text
+kbshff a2a --project-root . --agent demo
+```
+
+Non-loopback addresses (including `0.0.0.0` and `::`) require a non-empty
+token from the named environment variable:
+
+```text
+kbshff a2a --project-root . --agent demo --bind 0.0.0.0:8787 --token-env A2A_TOKEN
+```
+
+For externally protected deployments, `--allow-unauthenticated-external`
+explicitly permits external access without a token and logs a warning.
+It does not disable a configured token or bypass an invalid token variable.
+The Agent Card stays public. Publishing a loopback listener through a proxy
+or tunnel requires separate access protection. See
 [CONTRACT.md](CONTRACT.md#a2a-peer-agents).
 
 ## Examples / live regressions
@@ -211,6 +228,16 @@ Model context-window pruning lives under `provider.history` (defaults
 `limits.max_tokens`. Optional `provider.effort` is sent as `reasoning_effort`,
 and optional `provider.thinking` (`true` or `false`) is sent as `thinking`,
 on every Chat Completions request. Unset fields are omitted.
+`provider.vision` controls image input. It is off when omitted. Enabled
+vision sends PNG, JPEG, and WebP as `image_url` data URLs; GIF is included
+only when its media type is listed. PDF, ZIP, and other binaries are stored
+for download and are not sent as provider file parts.
+
+Studio Chat and `kbshff run --attachment <path>` copy files into
+`.kuibysheff/homes/<agent>/attachments/<id>/`. `--files` is unchanged: it
+still inlines UTF-8 text. A stored file, a file the home tool can read, and
+a file the model can see are three different things. The history JSON is not
+a self-contained archive of those bytes.
 
 ## Agent profile
 

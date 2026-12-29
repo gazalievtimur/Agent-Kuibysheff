@@ -361,6 +361,74 @@ async fn multi_json_parse_failure_logs_and_done_without_tools() {
 }
 
 #[tokio::test]
+async fn native_tool_markup_is_executed_and_counted() {
+    let dsml = "\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"home.run\">\n<｜｜DSML｜｜ parameter name=\"arguments\" string=\"false\">{\"program\": \"python\", \"args\": [\"solution.py\"]}</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>";
+    let broken = "\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"home\" string=\"true\">x</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>";
+    let provider = Arc::new(ScriptedProvider {
+        responses: vec![
+            dsml.to_string(),
+            broken.to_string(),
+            r#"{"done":true,"thought":"ok","tool_calls":[],"result":"11"}"#.to_string(),
+        ],
+        calls: AtomicUsize::new(0),
+        usage: test_usage(),
+    });
+    let tools = Arc::new(RecordingTools {
+        calls: std::sync::Mutex::new(Vec::new()),
+    });
+    let ai_sink = Arc::new(MemoryEventSink::new());
+    let mcp_sink = Arc::new(MemoryEventSink::new());
+    let loggers = Loggers::with_sinks(Some(ai_sink.clone()), Some(mcp_sink.clone()));
+    let engine = AgentEngine::new(provider, tools.clone(), loggers);
+    let output = engine
+        .run(AgentRunRequest {
+            prompt: "solve".to_string(),
+            system_prompt: "system".to_string(),
+            input_files_context: String::new(),
+            limits: test_limits(),
+            history: test_history(),
+            cancel: RunCancel::new(),
+            events: crate::agent::AgentEventTx::noop(),
+            home: std::path::PathBuf::new(),
+            pinned_files: Vec::new(),
+            resume_messages: None,
+            attachments: Vec::new(),
+            attachment_note: String::new(),
+        })
+        .await;
+
+    assert_eq!(output.stop_reason, StopReason::GoalReached);
+    assert_eq!(output.result, "11");
+    assert_eq!(
+        tools.calls.lock().unwrap().as_slice(),
+        &[("home".to_string(), "run".to_string())]
+    );
+
+    let ai_events = ai_sink.events();
+    let recovered = ai_events
+        .iter()
+        .find(|(name, _)| name == "directive_recovered")
+        .map(|(_, payload)| payload.clone())
+        .expect("directive_recovered");
+    assert_eq!(recovered["kind"], "native_tool_markup");
+    assert_eq!(recovered["tool_calls"], 1);
+    let failed = ai_events
+        .iter()
+        .find(|(name, _)| name == "directive_parse_failed")
+        .map(|(_, payload)| payload.clone())
+        .expect("directive_parse_failed");
+    assert_eq!(failed["kind"], "native_tool_markup");
+    let summary = ai_events
+        .iter()
+        .find(|(name, _)| name == "run_summary")
+        .map(|(_, payload)| payload.clone())
+        .expect("run_summary");
+    assert_eq!(summary["native_markup_recovered"], 1);
+    assert_eq!(summary["parse_failures"], 1);
+    assert_eq!(summary["tools_executed"], 1);
+}
+
+#[tokio::test]
 async fn successful_home_run_is_recorded_in_summary() {
     let provider = Arc::new(ScriptedProvider {
         responses: vec![
@@ -754,6 +822,101 @@ async fn rejected_reply_is_not_copied_into_the_next_prompt() {
         .join("\n");
     assert!(!second.contains(secret));
     assert!(second.contains("parse_error"));
+    assert!(
+        seen[1]
+            .iter()
+            .all(|message| message.role != ChatRole::Assistant),
+        "a rejected reply must not leave an assistant turn to imitate"
+    );
+}
+
+fn idle_request() -> AgentRunRequest {
+    AgentRunRequest {
+        prompt: "work".to_string(),
+        system_prompt: "system".to_string(),
+        input_files_context: String::new(),
+        limits: LimitsConfig {
+            max_iterations: 50,
+            ..test_limits()
+        },
+        history: test_history(),
+        cancel: RunCancel::new(),
+        events: crate::agent::AgentEventTx::noop(),
+        home: std::path::PathBuf::new(),
+        pinned_files: Vec::new(),
+        resume_messages: None,
+        attachments: Vec::new(),
+        attachment_note: String::new(),
+    }
+}
+
+const IDLE_REPLY: &str = r#"{"done":false,"thought":"wait","tool_calls":[],"result":null}"#;
+const RUN_REPLY: &str = r#"{"done":false,"thought":"run","tool_calls":[{"server":"home","tool":"run","arguments":{}}],"result":null}"#;
+const DONE_REPLY: &str = r#"{"done":true,"thought":"ok","tool_calls":[],"result":"finished"}"#;
+
+#[tokio::test]
+async fn idle_reply_gets_a_hint_and_the_run_goes_on() {
+    let provider = Arc::new(RecordingProvider {
+        responses: vec![IDLE_REPLY.to_string(), DONE_REPLY.to_string()],
+        calls: AtomicUsize::new(0),
+        seen_messages: std::sync::Mutex::new(Vec::new()),
+    });
+    let engine = AgentEngine::new(provider.clone(), Arc::new(NoopTools), Loggers::default());
+    let output = engine.run(idle_request()).await;
+
+    assert_eq!(output.stop_reason, StopReason::GoalReached);
+    let seen = provider.seen_messages.lock().expect("seen");
+    let last = seen[1].last().expect("hint");
+    assert_eq!(last.role, ChatRole::User);
+    assert!(last.content.contains("no_action"));
+}
+
+#[tokio::test]
+async fn repeated_idle_replies_stop_the_run_even_between_rejected_ones() {
+    let mut responses = vec!["{broken".to_string()];
+    for _ in 0..IDLE_TURN_STOP_LIMIT {
+        responses.push(IDLE_REPLY.to_string());
+        responses.push("{broken".to_string());
+    }
+    let provider = Arc::new(ScriptedProvider {
+        responses,
+        calls: AtomicUsize::new(0),
+        usage: test_usage(),
+    });
+    let engine = AgentEngine::new(provider.clone(), Arc::new(NoopTools), Loggers::default());
+    let output = engine.run(idle_request()).await;
+
+    assert_eq!(output.stop_reason, StopReason::Error);
+    assert_eq!(output.result, IDLE_TURN_STOP);
+    assert_eq!(
+        provider.calls.load(Ordering::SeqCst),
+        2 * IDLE_TURN_STOP_LIMIT as usize
+    );
+}
+
+#[tokio::test]
+async fn a_tool_call_resets_the_idle_count() {
+    let mut responses = vec![IDLE_REPLY.to_string(); IDLE_TURN_STOP_LIMIT as usize - 1];
+    responses.push(RUN_REPLY.to_string());
+    responses.extend(vec![
+        IDLE_REPLY.to_string();
+        IDLE_TURN_STOP_LIMIT as usize - 1
+    ]);
+    responses.push(DONE_REPLY.to_string());
+    let provider = Arc::new(ScriptedProvider {
+        responses,
+        calls: AtomicUsize::new(0),
+        usage: test_usage(),
+    });
+    let tools = Arc::new(RecordingTools {
+        calls: std::sync::Mutex::new(Vec::new()),
+    });
+    let engine = AgentEngine::new(provider, tools.clone(), Loggers::default());
+    let output = engine.run(idle_request()).await;
+
+    assert_eq!(output.stop_reason, StopReason::GoalReached);
+    assert_eq!(output.result, "finished");
+    assert_eq!(tools.calls.lock().expect("calls").len(), 1);
 }
 
 #[tokio::test]
@@ -1064,9 +1227,8 @@ async fn resume_messages_are_sent_to_the_model() {
 }
 
 #[tokio::test]
-async fn successful_write_strips_content_from_next_model_request() {
-    const MARKER: &str = "[written; use home.read if needed]";
-    let secret = "UNIQUE_WRITE_BODY_SHOULD_BE_STRIPPED_AFTER_OK";
+async fn successful_write_keeps_content_in_next_model_request() {
+    let secret = "UNIQUE_WRITE_BODY_KEPT_AFTER_OK";
     let write = format!(
         "{{\"done\":false,\"thought\":\"writing\",\"tool_calls\":[{{\"server\":\"home\",\"tool\":\"write\",\"arguments\":{{\"path\":\"out/a.md\",\"content\":\"{secret}\"}}}}],\"result\":null}}"
     );
@@ -1111,11 +1273,65 @@ async fn successful_write_strips_content_from_next_model_request() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
-        !second.contains(secret),
-        "successful write body must leave the model window"
+        second.contains(secret),
+        "the model must see what it wrote, or it copies a placeholder into the file"
     );
-    assert!(second.contains(MARKER));
     assert!(second.contains("writing"));
+}
+
+#[tokio::test]
+async fn write_of_history_placeholder_is_rejected_without_touching_disk() {
+    for placeholder in [
+        super::super::history::WRITE_BODY_OMITTED_NOTE,
+        "[written; use home.read if needed]",
+        "[omitted from history: this home.write succeeded and the file on disk holds the full text; do not rewrite it, use home.read to check]",
+    ] {
+        let write = json!({
+            "done": false,
+            "thought": "rewrite",
+            "tool_calls": [{
+                "server": "home",
+                "tool": "write",
+                "arguments": {"path": "out/a.md", "content": placeholder}
+            }],
+            "result": null
+        })
+        .to_string();
+        let provider = Arc::new(RecordingProvider {
+            responses: vec![
+                write,
+                r#"{"done":true,"thought":"ok","tool_calls":[],"result":"done"}"#.to_string(),
+            ],
+            calls: AtomicUsize::new(0),
+            seen_messages: std::sync::Mutex::new(Vec::new()),
+        });
+        let tools = Arc::new(RecordingTools {
+            calls: std::sync::Mutex::new(Vec::new()),
+        });
+        let engine = AgentEngine::new(provider.clone(), tools.clone(), Loggers::default());
+        let output = engine
+            .run(AgentRunRequest {
+                prompt: "write".to_string(),
+                system_prompt: "system".to_string(),
+                input_files_context: String::new(),
+                limits: test_limits(),
+                history: test_history(),
+                cancel: RunCancel::new(),
+                events: crate::agent::AgentEventTx::noop(),
+                home: std::path::PathBuf::new(),
+                pinned_files: Vec::new(),
+                resume_messages: None,
+                attachments: Vec::new(),
+                attachment_note: String::new(),
+            })
+            .await;
+
+        assert_eq!(output.result, "done");
+        assert!(tools.calls.lock().unwrap().is_empty(), "placeholder must not reach disk");
+        let seen = provider.seen_messages.lock().expect("seen");
+        let last = seen[1].last().expect("tool result").content.as_ref();
+        assert!(last.contains("history placeholder"), "model must be told why: {last}");
+    }
 }
 
 struct FailingWriteTools;

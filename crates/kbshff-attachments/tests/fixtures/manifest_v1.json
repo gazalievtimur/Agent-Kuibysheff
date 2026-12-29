@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "agent_id": "demo",
+  "attachments": [
+    {
+      "id": "att-0123456789abcdef0123456789abcdef",
+      "name": "shot.png",
+      "media_type": "image/png",
+      "size_bytes": 1,
+      "kind": "image",
+      "storage_ref": "attachments/att-0123456789abcdef0123456789abcdef/blob",
+      "sha256": "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb"
+    }
+  ]
+}

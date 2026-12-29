@@ -192,7 +192,11 @@ skill "demo" {
             "http://127.0.0.1:8787/jsonrpc"
         );
         assert_eq!(card.skills.len(), 1);
-        assert!(card.security_schemes.is_some());
+        let schemes = card.security_schemes.as_ref().expect("security schemes");
+        assert!(
+            matches!(schemes.get("bearer"), Some(SecurityScheme::HttpAuth(auth)) if auth.scheme == "bearer")
+        );
+        assert!(card.security_requirements.as_ref().unwrap()[0].contains_key("bearer"));
         assert_eq!(card.capabilities.streaming, Some(true));
         assert_eq!(card.capabilities.push_notifications, Some(false));
     }

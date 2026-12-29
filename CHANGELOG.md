@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Studio Chat and `kbshff run` can store PNG, JPEG, WebP, GIF, PDF, ZIP, and other files under the agent home. Images reach the model only when `provider.vision.enabled` is true. Other files stay available for download and for home tools when the access policy allows the read. Chat history records attachment metadata and does not embed file bytes.
+- A reply that is a well-formed DeepSeek DSML tool-call block (`<｜｜DSML｜｜ calls>`) instead of the JSON directive now runs its tool calls. History keeps the equivalent JSON object. The AI log writes `directive_recovered`, and `run_summary` counts `native_markup_recovered`. Off-shape markup is still rejected.
+- `provider_attempts` in `ai_usage.jsonl` record `finish_reason` and, when the provider parsed native calls, `native_tool_calls`.
+
+### Changed
+
+- Chat history compaction: after a successful `home.write`, file bodies leave the live transcript (model window and `chat_history.json`). When `provider.history` budgets are exceeded, older turns lose `thought` text, large tool results shrink, then the existing drop/truncate path runs. `--continue-from` applies the same policy before the first model call. `chat_history.json` is the compacted pruned window, not an unpruned archive.
+- Source builds that construct `ChatMessage`, `ProviderConfig`, `AgentRunRequest`, `AgentPromptArgs`, or Studio `StartRunRequest` need the new attachment and vision fields. Saved YAML and JSON keep working: missing `provider.vision` means vision is off, and older chat history (schema 2) loads with no attachments.
+- Source builds that construct `ProviderAttemptAccounting` need the `finish_reason` and `native_tool_calls` fields.
+
+### Fixed
+
+- A run no longer loops until `max_iterations` after a few malformed replies. A rejected reply used to leave a valid empty directive in history, and the model repeated it. Now it leaves only the parse error and the hint. A reply with no tool call and `done: false` gets a hint, the AI log writes `directive_idle`, and five such replies without a tool call in between stop the run with `error`.
+- Rejected native tool-call markup and JSON objects with a repeated key get their own retry hint instead of the generic one. `directive_parse_failed` carries `kind` (`native_tool_markup`, `duplicate_field`, `missing_raw_body`, `truncated_raw_body`, `other`).
+- Restore Rust 1.88 builds by locking `uuid` to 1.26.1 and preferring
+  dependencies compatible with declared Rust versions during resolution.
+
+### Security
+
+- A2A now rejects non-loopback listeners without a non-empty Bearer token by
+  default. Existing external deployments must configure `--token-env`, bind
+  to loopback, or explicitly opt in with `--allow-unauthenticated-external`
+  when access is protected externally. The exception logs a warning and
+  never disables a configured token or bypasses an invalid token variable.
+
 ## [0.3.3] - 2026-12-10
 
 ### Added

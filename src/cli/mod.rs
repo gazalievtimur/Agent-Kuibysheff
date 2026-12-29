@@ -112,6 +112,18 @@ pub struct RunArgs {
     #[arg(long, value_name = "PATH", num_args = 1.., action = clap::ArgAction::Append)]
     pub files: Vec<PathBuf>,
 
+    /// Manifest of attachments already stored in the agent home.
+    #[arg(long, value_name = "PATH")]
+    pub attachments_manifest: Option<PathBuf>,
+
+    /// Copy a file into the agent home and attach it to this turn. Repeatable.
+    #[arg(long, value_name = "PATH", action = clap::ArgAction::Append)]
+    pub attachment: Vec<PathBuf>,
+
+    /// Keep images as downloadable files instead of sending them to the model.
+    #[arg(long)]
+    pub images_as_files: bool,
+
     #[arg(long)]
     pub max_iterations: Option<u32>,
 
@@ -125,7 +137,7 @@ pub struct RunArgs {
     #[arg(long, value_name = "CURRENCY:AMOUNT")]
     pub max_cost: Option<Money>,
 
-    /// Persist the full unpruned chat transcript for this run.
+    /// Persist the compacted chat window for this run.
     #[arg(long)]
     pub save_chat_history: bool,
 
@@ -162,7 +174,7 @@ pub struct AcpArgs {
     #[arg(long, value_name = "CURRENCY:AMOUNT")]
     pub max_cost: Option<Money>,
 
-    /// Persist the full unpruned chat transcript for each prompt turn.
+    /// Persist the compacted chat window for each prompt turn.
     #[arg(long)]
     pub save_chat_history: bool,
 }
@@ -177,7 +189,7 @@ pub struct A2aArgs {
     #[arg(long, value_name = "DIR")]
     pub home: Option<PathBuf>,
 
-    /// Listen address (default: loopback only).
+    /// Listen address. Non-loopback addresses require --token-env unless explicitly allowed.
     #[arg(long, value_name = "ADDR", default_value = "127.0.0.1:8787")]
     pub bind: String,
 
@@ -192,6 +204,11 @@ pub struct A2aArgs {
     #[arg(long, value_name = "ENV")]
     pub token_env: Option<String>,
 
+    /// Allow non-loopback access without authentication. Use only with external protection.
+    /// Does not disable --token-env or ignore an invalid token environment variable.
+    #[arg(long)]
+    pub allow_unauthenticated_external: bool,
+
     #[arg(long)]
     pub max_iterations: Option<u32>,
 
@@ -205,7 +222,7 @@ pub struct A2aArgs {
     #[arg(long, value_name = "CURRENCY:AMOUNT")]
     pub max_cost: Option<Money>,
 
-    /// Persist the full unpruned chat transcript for each A2A task.
+    /// Persist the compacted chat window for each A2A task.
     #[arg(long)]
     pub save_chat_history: bool,
 }
@@ -479,7 +496,25 @@ mod tests {
         assert_eq!(args.bind, "127.0.0.1:9000");
         assert_eq!(args.public_url.as_deref(), Some("http://127.0.0.1:9000"));
         assert_eq!(args.token_env.as_deref(), Some("A2A_TOKEN"));
+        assert!(!args.allow_unauthenticated_external);
         assert_eq!(args.max_iterations, Some(5));
+    }
+
+    #[test]
+    fn parses_a2a_external_auth_exception() {
+        let args = A2aArgs::try_parse_from([
+            "a2a",
+            "--project-root",
+            "/proj",
+            "--agent",
+            "demo",
+            "--allow-unauthenticated-external",
+            "--token-env",
+            "A2A_TOKEN",
+        ])
+        .expect("parse exception with token");
+        assert!(args.allow_unauthenticated_external);
+        assert_eq!(args.token_env.as_deref(), Some("A2A_TOKEN"));
     }
 
     #[test]

@@ -6,7 +6,7 @@
 
 `kbshff` без подкоманды открывает мастер настройки в терминале с приглашением. Мастер может записать ключ в `.env` профиля. См. [Первый прогон](01-nachalo.md#первый-прогон).
 
-`kbshff run` выполняет одну задачу и печатает один JSON `RunOutput` на stdout. Обязательны `--project-root`, `--agent` и обычно `--prompt`. `--prompt` можно опустить, если задан `--continue-from`. Полезные флаги: `--files`, `--home`, `--run-id`, `--max-iterations`, `--max-tokens`, `--max-duration-sec`, `--max-cost`, `--save-chat-history`, `--continue-from`, `--progress stderr`. См. [run](07-vstraivanie.md#run).
+`kbshff run` выполняет одну задачу и печатает один JSON `RunOutput` на stdout. Обязательны `--project-root`, `--agent` и обычно `--prompt`. `--prompt` можно опустить, если задан `--continue-from` или есть вложение. Полезные флаги: `--files`, `--attachment`, `--attachments-manifest`, `--images-as-files`, `--home`, `--run-id`, `--max-iterations`, `--max-tokens`, `--max-duration-sec`, `--max-cost`, `--save-chat-history`, `--continue-from`, `--progress stderr`. См. [run](07-vstraivanie.md#run).
 
 `kbshff init <agent-id> --project-root <каталог>` создаёт профиль. `--force` перезаписывает существующий. `--interactive` спрашивает модель и пределы. JSON `RunOutput` не печатает. См. [где живёт агент](02-profil.md).
 
@@ -28,7 +28,7 @@
 
 `kbshff acp --agent <id>` держит канал редактора или моста. `--project-root` необязателен, если каталог задаёт сессия. Stdout занят протоколом. `RunOutput` эта команда не печатает. См. [ACP](07-vstraivanie.md#acp).
 
-`kbshff a2a --project-root <каталог> --agent <id>` поднимает HTTP для другого агента. `--bind` по умолчанию `127.0.0.1:8787`. `--public-url` попадает в карточку. `--token-env` включает Bearer. Процесс живёт, пока его не остановят, и `RunOutput` на stdout не пишет. См. [A2A](07-vstraivanie.md#a2a).
+`kbshff a2a --project-root <каталог> --agent <id>` поднимает HTTP для другого агента. `--bind` по умолчанию `127.0.0.1:8787`. `--public-url` попадает в карточку. `--token-env` включает Bearer и обязателен вне loopback, если не задано явное исключение `--allow-unauthenticated-external`. Процесс живёт, пока его не остановят, и `RunOutput` на stdout не пишет. См. [A2A](07-vstraivanie.md#a2a).
 
 Команды управления печатают текст для человека и код процесса. Исключения по потокам — `acp` и `a2a`.
 
@@ -36,7 +36,9 @@
 
 `provider.base_url`, `provider.model`, `provider.api_key_env` задают OpenAI-совместимый чат и имя переменной с ключом. `timeout_ms`, `max_retries`, `retry_base_delay_ms` относятся к этому HTTP-вызову.
 
-`provider.history.max_tail_messages` и `provider.history.max_chars` обрезают хвост диалога для модели. По умолчанию 30 и 200000. См. [История](06-limity-i-zhurnaly.md#история).
+`provider.history.max_tail_messages` и `provider.history.max_chars` обрезают хвост диалога для модели. По умолчанию 30 и 200000. Сначала сжимают старые реплики (thought, тела write, крупные tool_result), затем при необходимости выбрасывают сообщение целиком вместе с вложениями. См. [История](06-limity-i-zhurnaly.md#история).
+
+`provider.vision.enabled` по умолчанию выключен. При включении в запрос уходят PNG, JPEG и WebP как `image_url`. GIF попадает туда, только если его тип перечислен в `provider.vision.media_types`. Лимиты по умолчанию: 4 изображения и 20 МиБ на изображение. Это лимиты приложения, не лимиты модели. Хранится до 10 файлов на сообщение, 20 МиБ на файл, 50 МиБ на сообщение и 500 МиБ на агента. Непривязанные файлы удаляются через 24 часа.
 
 `provider.effort` уходит как `reasoning_effort`. `provider.thinking` уходит как `thinking`, в том числе явное `false`. Незаданные поля в запрос не попадают.
 

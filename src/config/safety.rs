@@ -80,6 +80,7 @@ mod tests {
                 effort: None,
                 thinking: None,
                 history: ProviderHistoryConfig::default(),
+                vision: crate::config::ProviderVisionConfig::default(),
             },
             mcp: vec![],
             event_mcp: crate::event_mcp::EventMcpConfig::default(),

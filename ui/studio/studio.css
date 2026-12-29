@@ -569,3 +569,44 @@ textarea {
   .inline-fields { grid-template-columns: 1fr 1fr; }
   .check-item { grid-template-columns: 1fr; }
 }
+
+.chat-drop {
+  margin-top: 0.75rem;
+  padding: 0.6rem;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+}
+
+.chat-drop.dragover { border-color: var(--accent); }
+
+.chat-draft {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.chat-file, .chat-attach {
+  display: flex;
+  gap: 0.45rem;
+  align-items: center;
+  padding: 0.35rem 0.45rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  max-width: 18rem;
+}
+
+.chat-file img, .chat-msg img {
+  width: 4.5rem;
+  height: 4.5rem;
+  object-fit: cover;
+  border-radius: 6px;
+}
+
+.chat-file p, .chat-attach p { margin: 0; font-size: 0.82rem; }
+
+.chat-attach { margin-top: 0.45rem; }
+
+.chat-attach a { color: var(--accent); }
+
+#chat-images-as-files-row { margin-top: 0.45rem; }

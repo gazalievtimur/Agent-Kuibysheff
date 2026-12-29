@@ -282,6 +282,7 @@ mod tests {
                 effort: None,
                 thinking: None,
                 history: Default::default(),
+                vision: Default::default(),
             },
             mcp: vec![
                 McpServerConfig {

@@ -294,6 +294,8 @@ mod tests {
             billable_metrics: BTreeMap::new(),
             reported_cost: None,
             error: None,
+            finish_reason: None,
+            native_tool_calls: None,
         }
     }
 

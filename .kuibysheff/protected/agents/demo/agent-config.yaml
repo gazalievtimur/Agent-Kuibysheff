@@ -10,7 +10,17 @@ provider:
   history:
     max_tail_messages: 30
     max_chars: 200000
-mcp: []
+mcp:
+- name: code-index
+  transport: stdio
+  command: c:/mcp/code-index/code-index.exe
+  env:
+    CODE_INDEX_HOME: C:/MCP/code-index
+  args:
+  - serve
+  - --path
+  - C:/Git/Agent Kuibyshev/src
+  timeout_ms: 20000
 event_mcp:
   events: {}
   max_payload_bytes: 1048576
@@ -75,3 +85,6 @@ access:
     max_arg_chars: 4096
     max_output_chars: 200000
     max_timeout_ms: 120000
+    max_processes: 32
+context:
+  pinned_files: []

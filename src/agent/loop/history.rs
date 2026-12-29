@@ -8,8 +8,34 @@ use crate::provider::{ChatMessage, ChatRole};
 /// Prefix length: system prompt + initial user goal (not configurable).
 pub(crate) const HISTORY_PREFIX_LEN: usize = 2;
 
-/// Replaces executed `home.write` file bodies in chat history.
-pub(crate) const WRITTEN_CONTENT_MARKER: &str = "[written; use home.read if needed]";
+/// Set beside a `home.write` call whose body budget compaction removed. It
+/// never goes into `arguments.content`: models copy the shape of their own
+/// earlier calls, and a placeholder there gets written to disk as file text.
+pub(crate) const WRITE_BODY_OMITTED_NOTE: &str = "file body removed from this history entry to save space; the write succeeded and the file on disk is complete; use home.read to see it";
+
+/// Error for a `home.write` whose content is a history placeholder, including
+/// one copied from a transcript saved by an older build.
+pub(crate) fn placeholder_write_error(server: &str, tool: &str, arguments: &Value) -> Option<String> {
+    if server != "home" || tool != "write" {
+        return None;
+    }
+    let content = arguments.get("content").and_then(Value::as_str)?;
+    let trimmed = content.trim();
+    let is_marker = trimmed == WRITE_BODY_OMITTED_NOTE
+        || (trimmed.len() < 300
+            && trimmed.starts_with('[')
+            && trimmed.ends_with(']')
+            && trimmed.contains("home.read"));
+    if !is_marker {
+        return None;
+    }
+    Some(
+        "content is the history placeholder for an earlier successful write, not file text; \
+         nothing was written. The earlier write is on disk: home.read it, and write again only \
+         with the real full file text"
+            .to_string(),
+    )
+}
 
 /// Soft cap for old `tool_result` payloads during budget compaction.
 const OLD_TOOL_RESULT_MAX_CHARS: usize = 4_000;
@@ -40,74 +66,6 @@ pub(crate) fn prune_message_history(
     }
     prune_by_message_count(messages, history, protected_prefix);
     prune_by_char_budget(messages, history, protected_prefix);
-}
-
-/// After a successful `home.write`, strip the file body from the last assistant
-/// directive in both the model window and the persisted transcript.
-pub(crate) fn compact_executed_writes(
-    messages: &mut [ChatMessage],
-    full_history: &mut [ChatMessage],
-    path: &str,
-) {
-    let path = normalize_history_path(path);
-    compact_write_in_last_assistant(messages, &path);
-    compact_write_in_last_assistant(full_history, &path);
-}
-
-fn compact_write_in_last_assistant(messages: &mut [ChatMessage], path: &str) {
-    let Some(message) = messages
-        .iter_mut()
-        .rev()
-        .find(|message| message.role == ChatRole::Assistant)
-    else {
-        return;
-    };
-    if let Some(compacted) = strip_write_content(message.content.as_ref(), path) {
-        message.content = compacted.into();
-    }
-}
-
-fn strip_write_content(content: &str, path: &str) -> Option<String> {
-    let mut value: Value = serde_json::from_str(content).ok()?;
-    let calls = value.get_mut("tool_calls")?.as_array_mut()?;
-    let mut changed = false;
-    for call in calls {
-        let Some(object) = call.as_object_mut() else {
-            continue;
-        };
-        if object.get("server").and_then(Value::as_str) != Some("home") {
-            continue;
-        }
-        if object.get("tool").and_then(Value::as_str) != Some("write") {
-            continue;
-        }
-        let Some(arguments) = object.get_mut("arguments").and_then(Value::as_object_mut) else {
-            continue;
-        };
-        let Some(call_path) = arguments.get("path").and_then(Value::as_str) else {
-            continue;
-        };
-        if normalize_history_path(call_path) != path {
-            continue;
-        }
-        let had_body = arguments.remove("body").is_some();
-        let previous = arguments.insert(
-            "content".to_string(),
-            Value::String(WRITTEN_CONTENT_MARKER.to_string()),
-        );
-        let replaced_content = match previous {
-            Some(Value::String(text)) => text != WRITTEN_CONTENT_MARKER,
-            Some(_) => true,
-            None => true,
-        };
-        if had_body || replaced_content {
-            changed = true;
-        }
-    }
-    if !changed {
-        return None;
-    }
-    Some(value.to_string())
 }
 
 /// Lightens old turns while over budget: drop thoughts, shrink tool results,
@@ -166,18 +124,12 @@ fn compact_assistant_for_budget(content: &str, keep_thought: bool) -> Option<Str
                 continue;
             };
             let had_body = arguments.remove("body").is_some();
-            let needs_marker = match arguments.get("content").and_then(Value::as_str) {
-                Some(text) if text == WRITTEN_CONTENT_MARKER => false,
-                Some(_) => true,
-                None => had_body,
-            };
-            if needs_marker {
-                arguments.insert(
-                    "content".to_string(),
-                    Value::String(WRITTEN_CONTENT_MARKER.to_string()),
+            let had_content = arguments.remove("content").is_some();
+            if had_body || had_content {
+                call_object.insert(
+                    "omitted".to_string(),
+                    Value::String(WRITE_BODY_OMITTED_NOTE.to_string()),
                 );
-                changed = true;
-            } else if had_body {
                 changed = true;
             }
         }
@@ -264,17 +216,6 @@ fn shrink_tool_result(content: &str) -> Option<String> {
     }
 
     Some(truncate_for_budget(content, OLD_TOOL_RESULT_MAX_CHARS))
-}
-
-fn normalize_history_path(path: &str) -> String {
-    let mut normalized = path.trim().replace('\\', "/");
-    while let Some(rest) = normalized.strip_prefix("./") {
-        normalized = rest.to_string();
-    }
-    if normalized.len() > 1 && normalized.ends_with('/') {
-        normalized.pop();
-    }
-    normalized
 }
 
 fn prune_by_message_count(
@@ -835,9 +776,14 @@ mod tests {
     }
 
     #[test]
-    fn compact_executed_writes_strips_matching_content() {
-        let body = "x".repeat(5_000);
-        let assistant = json!({
+    fn budget_compaction_drops_write_body_without_a_content_placeholder() {
+        let history = ProviderHistoryConfig {
+            max_tail_messages: 30,
+            max_chars: 8_000,
+            ..ProviderHistoryConfig::default()
+        };
+        let body = "x".repeat(20_000);
+        let old_write = json!({
             "done": false,
             "thought": "write file",
             "tool_calls": [{
@@ -848,24 +794,27 @@ mod tests {
             "result": null
         })
         .to_string();
+        let latest = json!({"done": false, "thought": "next", "tool_calls": [], "result": null})
+            .to_string();
         let mut messages = vec![
             ChatMessage::new(ChatRole::System, "system"),
             ChatMessage::new(ChatRole::User, "goal"),
-            ChatMessage::new(ChatRole::Assistant, assistant.clone()),
+            ChatMessage::new(ChatRole::Assistant, old_write),
+            ChatMessage::new(ChatRole::User, r#"{"tool_result":{"server":"home","tool":"write","result":{"ok":true}}}"#),
+            ChatMessage::new(ChatRole::Assistant, latest),
         ];
-        let mut full_history = messages.clone();
 
-        compact_executed_writes(&mut messages, &mut full_history, "out/a.md");
+        prune_message_history(&mut messages, &history, HISTORY_PREFIX_LEN);
 
-        for history in [&messages, &full_history] {
-            let content = history[2].content.as_ref();
-            assert!(content.contains(WRITTEN_CONTENT_MARKER));
-            assert!(!content.contains(&body));
-            assert!(content.contains("write file"));
-            let parsed: Value = serde_json::from_str(content).expect("json");
-            assert_eq!(parsed["thought"], "write file");
-            assert_eq!(parsed["tool_calls"][0]["arguments"]["path"], "out/a.md");
-        }
+        let compacted = messages
+            .iter()
+            .find(|message| message.content.contains("out/a.md"))
+            .expect("write turn kept");
+        let parsed: Value = serde_json::from_str(compacted.content.as_ref()).expect("json");
+        let call = &parsed["tool_calls"][0];
+        assert_eq!(call["arguments"]["path"], "out/a.md");
+        assert!(call["arguments"].get("content").is_none());
+        assert_eq!(call["omitted"], WRITE_BODY_OMITTED_NOTE);
     }
 
     #[test]

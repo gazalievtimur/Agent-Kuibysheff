@@ -98,6 +98,7 @@ impl AgentEngine {
         info!(
             stop_reason = stop_reason_name,
             parse_failures = diag.parse_failures,
+            native_markup_recovered = diag.native_markup_recovered,
             tools_executed = diag.tools_executed,
             home_write_ok = diag.home_write_ok,
             home_run_ok = diag.home_run_ok,
@@ -116,6 +117,7 @@ impl AgentEngine {
                     "stop_reason": stop_reason_name,
                     "result_len": final_result.len(),
                     "parse_failures": diag.parse_failures,
+                    "native_markup_recovered": diag.native_markup_recovered,
                     "tools_executed": diag.tools_executed,
                     "home_write_ok": diag.home_write_ok,
                     "home_run_ok": diag.home_run_ok,

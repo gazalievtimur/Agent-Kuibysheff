@@ -9,7 +9,8 @@ description = "Browser studio that configures and test-runs kbshff agents throug
 
 [dependencies]
 anyhow = "1"
-axum = { version = "0.8", default-features = false, features = ["json", "tokio", "http1", "query"] }
+kbshff-attachments = { path = "../kbshff-attachments" }
+axum = { version = "0.8", default-features = false, features = ["json", "tokio", "http1", "query", "multipart"] }
 clap = { version = "4", features = ["derive"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 rust-embed = { version = "8", features = ["mime-guess"] }

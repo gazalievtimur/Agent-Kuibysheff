@@ -1,6 +1,7 @@
 //! Local operator studio. Every agent operation is a `kbshff` subprocess.
 
 mod api;
+mod attachments;
 mod cli;
 mod interrupt;
 mod jobs;

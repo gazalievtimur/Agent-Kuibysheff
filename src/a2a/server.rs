@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use axum::middleware;
 use axum::Router;
 use tokio::signal;
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::a2a::auth::{require_bearer, BearerToken};
 use crate::a2a::card::{
@@ -22,7 +22,8 @@ use crate::cli::A2aArgs;
 ///
 /// # Errors
 ///
-/// Returns when bind fails, the token env is invalid, or the profile cannot be loaded.
+/// Returns when bind fails, authentication configuration is unsafe or invalid,
+/// or the profile cannot be loaded.
 pub async fn run_a2a_server(args: A2aArgs) -> Result<()> {
     let bind: SocketAddr = args
         .bind
@@ -33,6 +34,8 @@ pub async fn run_a2a_server(args: A2aArgs) -> Result<()> {
         Some(var) => Some(BearerToken::from_env(var)?),
         None => None,
     };
+
+    validate_bind_auth(bind, bearer.is_some(), args.allow_unauthenticated_external)?;
 
     let public_url = resolve_public_url(&args.bind, args.public_url.as_deref());
 
@@ -67,6 +70,10 @@ pub async fn run_a2a_server(args: A2aArgs) -> Result<()> {
         .await
         .with_context(|| format!("bind A2A listener on {bind}"))?;
 
+    if !bind.ip().is_loopback() && args.token_env.is_none() {
+        warn!(%bind, "A2A authentication disabled by --allow-unauthenticated-external");
+    }
+
     let shutdown = async move {
         if signal::ctrl_c().await.is_err() {
             return;
@@ -92,6 +99,16 @@ pub async fn run_a2a_server(args: A2aArgs) -> Result<()> {
         .with_graceful_shutdown(shutdown)
         .await
         .context("A2A HTTP server exited with error")?;
+    Ok(())
+}
+
+fn validate_bind_auth(bind: SocketAddr, has_token: bool, allow_external: bool) -> Result<()> {
+    if !bind.ip().is_loopback() && !has_token && !allow_external {
+        anyhow::bail!(
+            "A2A non-loopback address {bind} requires --token-env with a non-empty token; \
+             use a loopback --bind address or explicitly opt in with --allow-unauthenticated-external"
+        );
+    }
     Ok(())
 }
 
@@ -135,6 +152,160 @@ mod tests {
     use std::sync::Arc;
 
     struct FakeRunner;
+
+    #[test]
+    fn bind_auth_policy() {
+        for (addr, local) in [
+            ("127.0.0.1:0", true),
+            ("127.42.0.2:0", true),
+            ("[::1]:0", true),
+            ("0.0.0.0:0", false),
+            ("[::]:0", false),
+            ("192.168.1.2:0", false),
+            ("169.254.1.2:0", false),
+            ("203.0.113.1:0", false),
+            ("[2001:db8::1]:0", false),
+            ("[::ffff:127.0.0.1]:0", false),
+        ] {
+            for has_token in [false, true] {
+                for allow_external in [false, true] {
+                    assert_eq!(
+                        validate_bind_auth(addr.parse().unwrap(), has_token, allow_external)
+                            .is_ok(),
+                        local || has_token || allow_external,
+                        "{addr}, token={has_token}, exception={allow_external}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn unsafe_bind_fails_before_profile_loading() {
+        use clap::Parser;
+        let args = A2aArgs::try_parse_from([
+            "a2a",
+            "--project-root",
+            "/missing-a2a-project",
+            "--agent",
+            "missing",
+            "--bind",
+            "0.0.0.0:0",
+            "--public-url",
+            "http://127.0.0.1:8787",
+        ])
+        .unwrap();
+        let err = run_a2a_server(args).await.unwrap_err().to_string();
+        assert!(err.contains("non-loopback"), "{err}");
+        assert!(err.contains("--token-env"), "{err}");
+    }
+
+    #[test]
+    fn invalid_token_is_not_bypassed_by_exception() {
+        use clap::Parser;
+        let _env = crate::test_env::lock_test_env();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for value in [None, Some(""), Some("   ")] {
+            let _restore = match value {
+                Some(value) => crate::test_env::EnvRestore::set("A2A_STARTUP_TEST_TOKEN", value),
+                None => crate::test_env::EnvRestore::remove("A2A_STARTUP_TEST_TOKEN"),
+            };
+            let args = A2aArgs::try_parse_from([
+                "a2a",
+                "--project-root",
+                "/missing-a2a-project",
+                "--agent",
+                "missing",
+                "--bind",
+                "0.0.0.0:0",
+                "--token-env",
+                "A2A_STARTUP_TEST_TOKEN",
+                "--allow-unauthenticated-external",
+            ])
+            .unwrap();
+            let err = runtime
+                .block_on(run_a2a_server(args))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("A2A --token-env `A2A_STARTUP_TEST_TOKEN`"),
+                "{err}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn both_transports_require_bearer_and_execute_valid_requests() {
+        use axum::body::{to_bytes, Body};
+        use axum::http::{header, Request, StatusCode};
+        use tower::ServiceExt;
+
+        let app = build_router(
+            KuibysheffExecutor::with_runner(test_config(), FakeRunner),
+            Arc::new(test_card("http://localhost")),
+            Some(BearerToken::new("secret-token")),
+        );
+        let message = serde_json::json!({"message": {
+            "messageId": "m1", "role": "ROLE_USER", "parts": [{"text": "hi"}]
+        }});
+        for path in ["/jsonrpc", "/rest/message:send"] {
+            let payload = if path == "/jsonrpc" {
+                serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "SendMessage", "params": message})
+            } else {
+                message.clone()
+            };
+            for auth in [
+                None,
+                Some("Bearer wrong"),
+                Some("Bearer secret-tokEn"),
+                Some("Basic secret-token"),
+                Some("Bearer "),
+                Some("Bearer secret-token"),
+            ] {
+                let mut request = Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .header("A2A-Version", "1.0")
+                    .header(header::CONTENT_TYPE, "application/json");
+                if let Some(auth) = auth {
+                    request = request.header(header::AUTHORIZATION, auth);
+                }
+                let response = app
+                    .clone()
+                    .oneshot(request.body(Body::from(payload.to_string())).unwrap())
+                    .await
+                    .unwrap();
+                if auth == Some("Bearer secret-token") {
+                    assert_eq!(response.status(), StatusCode::OK, "{path}");
+                    let body = to_bytes(response.into_body(), 65536).await.unwrap();
+                    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                    let result = if path == "/jsonrpc" {
+                        &json["result"]
+                    } else {
+                        &json
+                    };
+                    assert_eq!(
+                        result["task"]["status"]["state"], "TASK_STATE_COMPLETED",
+                        "{json}"
+                    );
+                    assert_eq!(
+                        result["task"]["status"]["message"]["parts"][0]["text"], "echo:hi",
+                        "{json}"
+                    );
+                } else {
+                    assert_eq!(
+                        response.status(),
+                        StatusCode::UNAUTHORIZED,
+                        "{path}: {auth:?}"
+                    );
+                    assert_eq!(response.headers()[header::WWW_AUTHENTICATE], "Bearer");
+                }
+            }
+        }
+    }
 
     impl TaskRunner for FakeRunner {
         async fn run(&self, args: AgentPromptArgs) -> anyhow::Result<RunOutput> {
@@ -364,6 +535,7 @@ mod tests {
         let rpc_status = http
             .post(format!("{base}/jsonrpc"))
             .header("Authorization", "Bearer secret-token")
+            .header("A2A-Version", "1.0")
             .json(&serde_json::json!({
                 "jsonrpc": "2.0",
                 "id": 1,

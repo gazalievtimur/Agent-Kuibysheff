@@ -26,6 +26,8 @@ pub enum BuiltinPrompt {
     HomeWrite,
     /// `local_tools.read_file` — example mentions the workspace root.
     WorkspaceReadFile,
+    /// `local_tools.search_docs` — example mentions the workspace root.
+    WorkspaceSearchDocs,
 }
 
 /// Single registration record for a built-in tool.
@@ -62,7 +64,7 @@ pub const BUILTINS: &[ToolDescriptor] = &[
         name: "home.list",
         server: "home",
         tool: "list",
-        description: "List files under the agent home directory.",
+        description: "List files and directories under the agent home. Paths are relative to home, such as in/, out/, and notes/. The workspace tree is a separate root.",
         schema_json: r#"{"type":"object","properties":{"path":{"type":"string","default":"."}},"additionalProperties":false}"#,
         legacy_default: true,
         requires_programs: false,
@@ -73,7 +75,7 @@ pub const BUILTINS: &[ToolDescriptor] = &[
         name: "home.read",
         server: "home",
         tool: "read",
-        description: "Read a UTF-8 character window from a file under the agent home directory. Use offset/next_offset to read large files in successive windows. There is no whole-file size reject.",
+        description: "Read a UTF-8 character window from a file under the agent home, including in/, out/, and notes/. Workspace files are read with local_tools.read_file. Use offset/next_offset to read large files in successive windows. There is no whole-file size reject.",
         schema_json: r#"{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer","minimum":0},"max_chars":{"type":"integer","minimum":1}},"required":["path"],"additionalProperties":false}"#,
         legacy_default: true,
         requires_programs: false,
@@ -106,18 +108,18 @@ pub const BUILTINS: &[ToolDescriptor] = &[
         name: "local_tools.search_docs",
         server: "local_tools",
         tool: "search_docs",
-        description: "Search documentation and source files in the workspace. No silent file-count/depth/size caps; only max_results limits returned hits.",
+        description: "Case-insensitive substring search over files under the workspace root. Home files such as in/, out/, and notes/ are read with home.list and home.read. query is one literal phrase matched against a file line. The search walks the allowed workspace tree. max_results limits returned hits (default 8, max 100). An MCP tool searches only the corpus of its own server.",
         schema_json: r#"{"type":"object","properties":{"query":{"type":"string"},"max_results":{"type":"integer","minimum":1,"maximum":100}},"required":["query"],"additionalProperties":false}"#,
         legacy_default: true,
         requires_programs: false,
         handler: BuiltinHandlerId::LocalTools,
-        prompt: BuiltinPrompt::StaticArgs(r#"{"query":"phrase","max_results":8}"#),
+        prompt: BuiltinPrompt::WorkspaceSearchDocs,
     },
     ToolDescriptor {
         name: "local_tools.read_file",
         server: "local_tools",
         tool: "read_file",
-        description: "Read a UTF-8 character window from a workspace file (not home). Use offset/next_offset for large files. There is no whole-file size reject.",
+        description: "Read a UTF-8 character window from a file under the workspace root. Home files are read with home.read. offset is a character offset, not a line number. Use offset/next_offset for large files. There is no whole-file size reject.",
         schema_json: r#"{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer","minimum":0},"max_chars":{"type":"integer","minimum":1}},"required":["path"],"additionalProperties":false}"#,
         legacy_default: true,
         requires_programs: false,

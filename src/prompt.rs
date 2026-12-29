@@ -55,6 +55,29 @@ pub fn build_runtime_rules(
         }
     }
 
+    let home_read_allowed = effective.allows_server_tool("home", "list")
+        || effective.allows_server_tool("home", "read");
+    let workspace_allowed = effective.allows_server_tool("local_tools", "search_docs")
+        || effective.allows_server_tool("local_tools", "read_file");
+    let mcp_tools: Vec<String> = effective
+        .tools()
+        .iter()
+        .filter(|t| !registry::is_builtin_server(t.server()))
+        .map(|t| format!("- {}.{}", t.server(), t.tool()))
+        .collect();
+
+    if workspace_allowed {
+        lines.push(format!(
+            "- The workspace directory is `{workspace}`.",
+            workspace = workspace.display()
+        ));
+    }
+    if let Some(roots) =
+        file_roots_line(home_read_allowed, workspace_allowed, !mcp_tools.is_empty())
+    {
+        lines.push(roots);
+    }
+
     if !builtins.is_empty() {
         lines.push("Available built-in tools:".to_string());
         lines.extend(builtins);
@@ -63,13 +86,6 @@ pub fn build_runtime_rules(
     if home_run_allowed {
         append_home_run_sandbox_contract(&mut lines, access);
     }
-
-    let mcp_tools: Vec<String> = effective
-        .tools()
-        .iter()
-        .filter(|t| !registry::is_builtin_server(t.server()))
-        .map(|t| format!("- {}.{}", t.server(), t.tool()))
-        .collect();
 
     if !mcp_tools.is_empty() {
         lines.push("Available MCP tools:".to_string());
@@ -123,6 +139,24 @@ fn append_home_run_sandbox_contract(lines: &mut Vec<String>, access: &ResolvedAc
     );
 }
 
+fn file_roots_line(home_read: bool, workspace: bool, mcp: bool) -> Option<String> {
+    let mut parts = Vec::new();
+    if home_read {
+        parts.push("home files are read from the home directory");
+    }
+    if workspace {
+        parts.push("local_tools reads the workspace directory");
+    }
+    if mcp {
+        parts.push("an MCP tool searches only the corpus of its own server");
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(format!("- {}.", parts.join(". ")))
+    }
+}
+
 fn prompt_line_for(
     descriptor: &registry::ToolDescriptor,
     access: &ResolvedAccessPolicy,
@@ -148,6 +182,11 @@ fn prompt_line_for(
         )),
         BuiltinPrompt::WorkspaceReadFile => Some(format!(
             "- {} {{\"path\":\"relative/path\",\"offset\":0,\"max_chars\":6000}}. Reads a character window from the workspace root (`{workspace}`), not from home. If truncated, continue with next_offset.",
+            descriptor.name,
+            workspace = workspace.display()
+        )),
+        BuiltinPrompt::WorkspaceSearchDocs => Some(format!(
+            "- {} {{\"query\":\"phrase\",\"max_results\":8}}. Case-insensitive substring search under the workspace root (`{workspace}`). Home files are read with home.list and home.read.",
             descriptor.name,
             workspace = workspace.display()
         )),
@@ -280,6 +319,14 @@ mod tests {
         assert!(!rules.contains("local_tools.search_docs"));
         assert!(!rules.contains("local_tools.read_file"));
         assert!(
+            rules.contains("home files are read from the home directory"),
+            "home-only runs must still name the home root: {rules}"
+        );
+        assert!(
+            !rules.contains("The workspace directory is"),
+            "workspace root is named only when local_tools is allowed: {rules}"
+        );
+        assert!(
             !rules.contains("home.run sandbox contract"),
             "sandbox contract only when home.run is advertised: {rules}"
         );
@@ -310,6 +357,10 @@ mod tests {
         assert!(rules.contains("home.read"));
         assert!(rules.contains("home.write"));
         assert!(
+            rules.contains("- home files are read from the home directory. local_tools reads the workspace directory."),
+            "allowed home and workspace tools must be named as separate roots: {rules}"
+        );
+        assert!(
             rules.contains("Agent As MCP"),
             "every runtime prompt must explain Agent As MCP: {rules}"
         );
@@ -322,6 +373,20 @@ mod tests {
         assert!(!rules.contains("few hundred"), "{rules}");
         assert!(rules.contains("local_tools.search_docs"));
         assert!(rules.contains("local_tools.read_file"));
+        assert!(
+            rules.contains("The workspace directory is `/workspace`."),
+            "runtime rules must name the workspace root: {rules}"
+        );
+        assert!(
+            rules.contains("local_tools reads the workspace directory"),
+            "runtime rules must separate home from workspace: {rules}"
+        );
+        assert!(
+            rules.contains(
+                "Case-insensitive substring search under the workspace root (`/workspace`)"
+            ),
+            "search_docs must name the workspace root: {rules}"
+        );
         assert!(!rules.contains("home.run"));
     }
 
@@ -337,6 +402,10 @@ mod tests {
         assert!(rules.contains("Available MCP tools:"));
         assert!(rules.contains("- docs.search"));
         assert!(rules.contains("home.read"));
+        assert!(
+            rules.contains("an MCP tool searches only the corpus of its own server"),
+            "MCP runs must say the server owns its corpus: {rules}"
+        );
     }
 
     #[test]
@@ -384,7 +453,8 @@ mod tests {
                 }
                 BuiltinPrompt::HomeRead
                 | BuiltinPrompt::HomeWrite
-                | BuiltinPrompt::WorkspaceReadFile => {}
+                | BuiltinPrompt::WorkspaceReadFile
+                | BuiltinPrompt::WorkspaceSearchDocs => {}
                 BuiltinPrompt::HomeRun => {
                     panic!("home.run should set requires_programs");
                 }

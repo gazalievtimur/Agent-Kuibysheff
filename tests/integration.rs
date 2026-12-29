@@ -85,6 +85,8 @@ impl ModelClient for PricedModel {
                     details: BTreeMap::new(),
                 }),
                 error: None,
+                finish_reason: None,
+                native_tool_calls: None,
             }],
         })
     }
@@ -129,6 +131,8 @@ fn request(prompt: &str, limits: LimitsConfig) -> AgentRunRequest {
         home: std::path::PathBuf::new(),
         pinned_files: Vec::new(),
         resume_messages: None,
+        attachments: Vec::new(),
+        attachment_note: String::new(),
     }
 }
 

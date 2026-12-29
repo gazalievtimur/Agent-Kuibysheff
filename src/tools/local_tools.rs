@@ -19,6 +19,7 @@ const SKIP_DIRS: &[&str] = &[
     "logs",
     ".cursor",
     "protected",
+    ".code-index",
 ];
 const SKIP_EXTENSIONS: &[&str] = &[
     "exe", "dll", "so", "dylib", "png", "jpg", "jpeg", "gif", "webp", "ico", "pdf", "zip", "gz",
@@ -572,6 +573,38 @@ mod tests {
         assert!(files.contains("src/main.rs"));
         assert!(!files.contains("assets/logo.png"));
         assert_eq!(result["total_matches"], 2);
+    }
+
+    #[tokio::test]
+    async fn search_docs_skips_the_code_index_directory() {
+        let (dir, tools) = fixture().await;
+        let root = dir.path();
+        fs::create_dir_all(root.join(".code-index"))
+            .await
+            .expect("index dir");
+        fs::create_dir_all(root.join("src")).await.expect("src dir");
+        fs::write(root.join(".code-index/index.db"), "unique_index_needle")
+            .await
+            .expect("write index");
+        fs::write(root.join("src/main.rs"), "fn main() { unique_index_needle }")
+            .await
+            .expect("write rs");
+
+        let result = tools
+            .call(
+                "search_docs",
+                json!({"query": "unique_index_needle", "max_results": 10}),
+            )
+            .await
+            .expect("search");
+
+        let files: Vec<String> = result["matches"]
+            .as_array()
+            .expect("matches")
+            .iter()
+            .map(|entry| entry["file"].as_str().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(files, vec!["src/main.rs".to_string()]);
     }
 
     #[tokio::test]

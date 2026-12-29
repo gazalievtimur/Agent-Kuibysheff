@@ -1,10 +1,23 @@
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{json, Value};
+
+use super::native_calls::parse_native_calls;
 
 pub(crate) const FILE_BEGIN: &str = "<<<FILE";
 pub(crate) const FILE_END: &str = "FILE>>>";
 
 const GENERAL_HINT: &str = "Respond with exactly one JSON object. Previous turn was not executed. Do not repeat the rejected body. Put the file text in arguments.content as a JSON string. Use body \"raw\" and a complete <<<FILE newline file-bytes newline FILE>>> block only after a previous home.write of that path via arguments.content was not executed because the JSON object was unterminated.";
+
+const NATIVE_TOOL_MARKUP_HINT: &str = "Previous turn was not executed: it used the model's native function-call markup, which this agent does not read. Tools are called only through the JSON object. Reply with exactly one JSON object and nothing else: {\"done\":false,\"thought\":\"...\",\"tool_calls\":[{\"server\":\"<server>\",\"tool\":\"<tool>\",\"arguments\":{...}}],\"result\":null}. Put the same calls into tool_calls.";
+
+/// Markers of provider-native tool-call formats that leak into `content`
+/// when the request carries no `tools`.
+const NATIVE_TOOL_MARKERS: &[&str] = &[
+    "｜DSML｜",
+    "<tool_call>",
+    "<function_calls>",
+    "<invoke name=",
+];
 
 /// Why a model reply was rejected before any tool ran.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,6 +28,23 @@ pub(crate) enum DirectiveFailureKind {
     MissingRawBody,
     /// `<<<FILE` started and the closing `FILE>>>` line is absent.
     TruncatedRawBody,
+    /// The reply is provider-native tool-call markup instead of the JSON object.
+    NativeToolMarkup,
+    /// The JSON object repeats a key.
+    DuplicateField,
+}
+
+impl DirectiveFailureKind {
+    #[must_use]
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Other => "other",
+            Self::MissingRawBody => "missing_raw_body",
+            Self::TruncatedRawBody => "truncated_raw_body",
+            Self::NativeToolMarkup => "native_tool_markup",
+            Self::DuplicateField => "duplicate_field",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, serde::Serialize)]
@@ -43,6 +73,9 @@ pub(crate) struct ParsedDirective {
     pub(crate) directive: ModelDirective,
     /// The JSON object only. A raw file body is not included.
     pub(crate) json_text: String,
+    /// The reply was native tool-call markup; `json_text` is the equivalent
+    /// JSON object, so history shows the model the expected form.
+    pub(crate) recovered_native_markup: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -84,13 +117,43 @@ impl std::fmt::Display for DirectiveParseError {
 
 impl From<serde_json::Error> for DirectiveParseError {
     fn from(err: serde_json::Error) -> Self {
-        Self::new(err.to_string(), GENERAL_HINT, DirectiveFailureKind::Other)
+        let message = err.to_string();
+        if let Some(field) = duplicate_field_name(&message) {
+            let hint = format!(
+                "Previous turn was not executed: the JSON object sets `{field}` more than once. Each key appears once. Reply with the same object and a single `{field}`."
+            );
+            return Self::new(message, hint, DirectiveFailureKind::DuplicateField);
+        }
+        Self::new(message, GENERAL_HINT, DirectiveFailureKind::Other)
     }
+}
+
+/// Field name from serde's ``duplicate field `name` `` message.
+fn duplicate_field_name(message: &str) -> Option<&str> {
+    let rest = message.strip_prefix("duplicate field `")?;
+    let end = rest.find('`')?;
+    Some(&rest[..end])
+}
+
+fn is_native_tool_markup(text: &str) -> bool {
+    NATIVE_TOOL_MARKERS
+        .iter()
+        .any(|marker| text.contains(marker))
 }
 
 pub(crate) fn parse_directive(raw: &str) -> Result<ParsedDirective, DirectiveParseError> {
     let prepared = strip_opening_fence(raw.trim());
     if !prepared.starts_with('{') {
+        if is_native_tool_markup(prepared) {
+            if let Some(tool_calls) = parse_native_calls(prepared) {
+                return recovered_directive(tool_calls);
+            }
+            return Err(DirectiveParseError::new(
+                "native tool-call markup instead of a JSON object",
+                NATIVE_TOOL_MARKUP_HINT,
+                DirectiveFailureKind::NativeToolMarkup,
+            ));
+        }
         return Err(DirectiveParseError::new(
             "expected a JSON object",
             GENERAL_HINT,
@@ -103,6 +166,31 @@ pub(crate) fn parse_directive(raw: &str) -> Result<ParsedDirective, DirectivePar
     Ok(ParsedDirective {
         directive,
         json_text: json_text.to_string(),
+        recovered_native_markup: false,
+    })
+}
+
+fn recovered_directive(
+    tool_calls: Vec<ToolCallDirective>,
+) -> Result<ParsedDirective, DirectiveParseError> {
+    let json_text = json!({
+        "done": false,
+        "thought": null,
+        "tool_calls": tool_calls,
+        "result": null,
+    })
+    .to_string();
+    let mut directive = ModelDirective {
+        done: false,
+        thought: None,
+        tool_calls,
+        result: None,
+    };
+    attach_raw_body(&mut directive, "")?;
+    Ok(ParsedDirective {
+        directive,
+        json_text,
+        recovered_native_markup: true,
     })
 }
 
@@ -456,6 +544,75 @@ mod tests {
         assert!(err.hint().contains("arguments.content"));
         assert!(err.hint().contains("out/a.bsl"));
         assert!(!err.hint().contains("append"));
+    }
+
+    const DSML_WELL_FORMED: &str = "\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"profile\">\n<｜｜DSML｜｜ parameter name=\"tool\" string=\"true\">read_skill</｜｜DSML｜｜ parameter>\n<｜｜DSML｜｜ parameter name=\"arguments\" string=\"false\">{\"name\": \"cfe-diff\"}</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>";
+
+    const DSML_BROKEN: &str = "\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"home\" string=\"true\">x</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>";
+
+    const DSML_THEN_JSON: &str = "\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"home\", \"tool\": \"read\", \"arguments\": {\"path\": \"in/agreements-protocol.md\"}}";
+
+    #[test]
+    fn broken_native_markup_gets_its_own_hint() {
+        for raw in [DSML_BROKEN, DSML_THEN_JSON] {
+            let err = parse_directive(raw).expect_err("broken markup");
+            assert_eq!(err.kind(), DirectiveFailureKind::NativeToolMarkup);
+            assert!(err.hint().contains("native function-call markup"));
+            assert!(err.hint().contains("\"tool_calls\""));
+            assert!(!err.hint().contains("DSML"));
+        }
+    }
+
+    #[test]
+    fn plain_text_keeps_the_general_hint() {
+        let err = parse_directive("Готово, файл записан.").expect_err("text");
+        assert_eq!(err.kind(), DirectiveFailureKind::Other);
+        assert_eq!(err.hint(), GENERAL_HINT);
+    }
+
+    #[test]
+    fn well_formed_native_markup_becomes_a_json_directive() {
+        let parsed = parse_directive(DSML_WELL_FORMED).expect("recovered");
+        assert!(parsed.recovered_native_markup);
+        assert!(!parsed.directive.done);
+        assert_eq!(parsed.directive.tool_calls.len(), 1);
+        assert_eq!(parsed.directive.tool_calls[0].server, "profile");
+        assert_eq!(parsed.directive.tool_calls[0].tool, "read_skill");
+
+        let history: Value = serde_json::from_str(&parsed.json_text).expect("json history");
+        assert_eq!(history["done"], false);
+        assert_eq!(history["tool_calls"][0]["tool"], "read_skill");
+        assert_eq!(history["tool_calls"][0]["arguments"]["name"], "cfe-diff");
+        assert!(!parsed.json_text.contains("DSML"));
+    }
+
+    #[test]
+    fn recovered_raw_write_without_body_is_rejected() {
+        let raw = DSML_WELL_FORMED
+            .replace("profile", "home")
+            .replace("read_skill", "write")
+            .replace(
+                "{\"name\": \"cfe-diff\"}",
+                "{\"path\": \"out/a.bsl\", \"body\": \"raw\"}",
+            );
+        let err = parse_directive(&raw).expect_err("raw body cannot follow markup");
+        assert_eq!(err.kind(), DirectiveFailureKind::MissingRawBody);
+    }
+
+    #[test]
+    fn json_replies_are_not_marked_recovered() {
+        let parsed =
+            parse_directive(r#"{"done":false,"tool_calls":[],"result":null}"#).expect("plain json");
+        assert!(!parsed.recovered_native_markup);
+    }
+
+    #[test]
+    fn duplicate_field_names_the_key() {
+        let raw = r#"{"done": false, "thought": "Финал", "tool_calls": [], "result": "План готов", "done": true}"#;
+        let err = parse_directive(raw).expect_err("duplicate done");
+        assert_eq!(err.kind(), DirectiveFailureKind::DuplicateField);
+        assert!(err.to_string().starts_with("duplicate field `done`"));
+        assert!(err.hint().contains("`done` more than once"));
     }
 
     #[test]

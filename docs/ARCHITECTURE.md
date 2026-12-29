@@ -100,7 +100,8 @@ flowchart TD
 
 ### Agent core
 
-- `src/agent/loop/` — `AgentEngine` (`engine`) runs the iterative LLM loop: sends messages to the provider, prices every physical attempt, parses the model's JSON directive (`directive`), dispatches tool calls, collects results, enforces iteration/token/cost/duration limits, prunes message history using `provider.history` (`history`), emits optional `AgentEvent` progress (`events`), and returns `RunOutput`.
+- `src/agent/loop/` — `AgentEngine` (`engine`) runs the iterative LLM loop: sends messages to the provider, prices every physical attempt, parses the model's JSON directive (`directive`), dispatches tool calls, collects results, enforces iteration/token/cost/duration limits, compacts and prunes message history using `provider.history` (`history`), emits optional `AgentEvent` progress (`events`), and returns `RunOutput`. Successful `home.write` bodies are stripped from the live transcript immediately; over-budget turns drop old thoughts, shrink tool results, then drop/truncate as before. Resume applies the same compaction before the first model call.
+  Private `engine/` modules separate context preparation (`context`), accounted provider requests (`model`), directive recovery (`response`), sequential tool execution (`tools`), and output finalization (`finish`). The orchestration loop owns a per-run `RunState`; cancellation checks and post-response limits retain their ordering.
 - `src/agent/events.rs` — `AgentEvent` / `AgentEventTx` progress sink used by ACP streaming. CLI `run` leaves it no-op unless `--progress stderr` is set, in which case events are NDJSON lines on stderr. Stdout stays one `RunOutput`.
 - `src/limits.rs` — `LimitsConfig` and `RunMetrics` track iterations, tokens, optional exact monetary budget, and elapsed time.
 - `src/billing/` — exact decimal money, normalized billable meters, per-attempt ledger, resolver chain, versioned local catalog, and optional host-owned MCP calculator.
@@ -132,7 +133,10 @@ this crate.
 HTTP using the official SDK routers (`/.well-known/agent-card.json`,
 `/jsonrpc`, `/rest`). `src/a2a/executor.rs` implements `AgentExecutor`; task
 store and streaming stay in `a2a-server-lf`. Default bind is loopback;
-optional `--token-env` adds Bearer on RPC/REST. Outbound A2A client and gRPC
+non-loopback binds require a non-empty `--token-env` for Bearer on RPC/REST,
+unless `--allow-unauthenticated-external` explicitly permits unauthenticated
+access. The exception never bypasses an invalid configured token. The Agent
+Card stays public. Outbound A2A client and gRPC
 are not implemented.
 
 ### Tools and access policy
@@ -179,8 +183,12 @@ are not implemented.
 - `src/logging/mod.rs` — initializes `tracing` (idempotent for the same log directory in a long-lived ACP process), creates `Loggers` (AI/MCP/system/chat sinks).
 - `src/logging/sink.rs` — async JSONL file sink with a background writer task.
 - `src/logging/paths.rs` — resolves the log base directory.
-- `src/logging/chat_history.rs` — persists/loads the full chat transcript JSON
-  (`--save-chat-history` / `--continue-from`).
+- `src/logging/chat_history.rs` — persists/loads the compacted chat window JSON
+  (`--save-chat-history` / `--continue-from`), matching the pruned model
+  context. The write replaces the file atomically and streams the JSON.
+  Attachment metadata is stored; bytes are not.
+- `crates/kbshff-attachments` — shared store, manifest, sniffing, and path checks
+  used by Studio and `kbshff run`. Studio does not link the engine crate.
 
 ### Sandbox
 

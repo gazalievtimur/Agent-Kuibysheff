@@ -20,6 +20,7 @@
     chatRunAgent: null,
     chatEpoch: 0,
     chat: { messages: [], live: [], hasHistory: false, holdLocal: false },
+    chatDraft: [],
     skillBodyName: "",
     testRunDrafts: {},
   };
@@ -34,7 +35,7 @@
 
   async function api(path, options = {}) {
     const headers = Object.assign({}, options.headers || {});
-    if (options.body && !headers["Content-Type"]) {
+    if (options.body && !options.multipart && !headers["Content-Type"]) {
       headers["Content-Type"] = "application/json";
     }
     if (options.mutate) {
@@ -173,6 +174,7 @@
     if (!(state.runBusy && state.chatRunAgent === id)) {
       state.chat.holdLocal = false;
       state.chatEpoch += 1;
+      clearChatDraft();
       setStatus($("chat-status"), "");
     }
     $("empty-state").classList.add("hidden");
@@ -1325,7 +1327,8 @@
     $("btn-run").disabled = busy;
     $("btn-continue").disabled = busy;
     $("btn-cancel").disabled = !busy;
-    $("btn-chat-send").disabled = busy;
+    $("btn-chat-send").disabled = busy || chatDraftBusy();
+    $("btn-chat-attach").disabled = busy;
     $("btn-chat-new").disabled = busy;
     $("btn-chat-cancel").disabled = !busy;
     $("chat-input").disabled = busy;
@@ -1447,13 +1450,19 @@
       details.append(summary, body);
       return details;
     }
-    if (role === "user") {
-      const block = document.createElement("div");
-      block.className = "chat-msg user";
-      block.textContent = displayUserText(content);
-      return block;
-    }
-    return renderAssistantReply(content);
+      const attachments = Array.isArray(message.attachments) ? message.attachments : [];
+      if (role === "user") {
+        const block = document.createElement("div");
+        block.className = "chat-msg user";
+        const text = document.createElement("div");
+        text.textContent = displayUserText(content);
+        block.appendChild(text);
+        appendAttachmentCards(block, attachments);
+        return block;
+      }
+      const reply = renderAssistantReply(content);
+      appendAttachmentCards(reply, attachments);
+      return reply;
   }
 
   function isSetupNotice(event) {
@@ -1567,15 +1576,176 @@
     return line;
   }
 
+  function chatDraftBusy() {
+    return state.chatDraft.some((item) => item.status === "uploading");
+  }
+
+  function clearChatDraft() {
+    state.chatDraft.forEach((item) => {
+      if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+    });
+    state.chatDraft = [];
+    const root = $("chat-draft");
+    if (root) root.replaceChildren();
+  }
+
+  function renderChatDraft() {
+    const root = $("chat-draft");
+    if (!root) return;
+    root.replaceChildren();
+    state.chatDraft.forEach((item) => {
+      const card = document.createElement("div");
+      card.className = "chat-file";
+      if (item.previewUrl) {
+        const img = document.createElement("img");
+        img.alt = "";
+        img.src = item.previewUrl;
+        card.appendChild(img);
+      }
+      const text = document.createElement("p");
+      text.textContent = item.error ? `${item.name} — ${item.error}` : `${item.name} (${item.status})`;
+      card.appendChild(text);
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "btn ghost";
+      remove.textContent = "Remove";
+      remove.addEventListener("click", () => removeDraft(item.localId));
+      card.appendChild(remove);
+      if (item.status === "failed" && item.file) {
+        const retry = document.createElement("button");
+        retry.type = "button";
+        retry.className = "btn ghost";
+        retry.textContent = "Retry";
+        retry.addEventListener("click", () => uploadDraft(item));
+        card.appendChild(retry);
+      }
+      root.appendChild(card);
+    });
+    setRunBusy(state.runBusy);
+  }
+
+  function removeDraft(localId) {
+    const item = state.chatDraft.find((entry) => entry.localId === localId);
+    if (item && item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+    state.chatDraft = state.chatDraft.filter((entry) => entry.localId !== localId);
+    renderChatDraft();
+  }
+
+  function addDraftFiles(files) {
+    const list = [...files];
+    if (state.chatDraft.length + list.length > 10) {
+      setStatus($("chat-status"), "A message can include at most 10 files.", false);
+      return;
+    }
+    list.forEach((file) => {
+      const item = {
+        localId: `${Date.now()}-${Math.random()}`,
+        name: file.name || "file",
+        status: "uploading",
+        file,
+        previewUrl: file.type.startsWith("image/") ? URL.createObjectURL(file) : "",
+      };
+      state.chatDraft.push(item);
+      uploadDraft(item);
+    });
+    renderChatDraft();
+  }
+
+  async function uploadDraft(item) {
+    const epoch = state.chatEpoch;
+    const agentId = state.agentId;
+    item.status = "uploading";
+    item.error = "";
+    renderChatDraft();
+    const body = new FormData();
+    body.append("file", item.file, item.name);
+    try {
+      const saved = await api(`/api/agents/${encodeURIComponent(agentId)}/attachments`, {
+        method: "POST",
+        mutate: true,
+        multipart: true,
+        body,
+      });
+      if (epoch !== state.chatEpoch || agentId !== state.agentId) return;
+      item.status = "ready";
+      item.id = saved.id;
+      item.kind = saved.kind;
+      item.media_type = saved.media_type;
+      item.size_bytes = saved.size_bytes;
+    } catch (err) {
+      if (epoch !== state.chatEpoch || agentId !== state.agentId) return;
+      item.status = "failed";
+      item.error = err.message;
+    }
+    renderChatDraft();
+  }
+
+  function appendAttachmentCards(parent, attachments) {
+    (attachments || []).forEach((item) => {
+      const card = document.createElement("div");
+      card.className = "chat-attach";
+      if (item.available === false) {
+        const text = document.createElement("p");
+        text.textContent = `${item.name || "file"} is no longer available`;
+        card.appendChild(text);
+      } else if (String(item.media_type || "").startsWith("image/") && item.id && state.agentId) {
+        const img = document.createElement("img");
+        img.alt = "";
+        img.src = `/api/agents/${encodeURIComponent(state.agentId)}/attachments/${encodeURIComponent(item.id)}`;
+        card.appendChild(img);
+        const link = document.createElement("a");
+        link.href = img.src;
+        link.textContent = item.name || "image";
+        card.appendChild(link);
+      } else {
+        const link = document.createElement("a");
+        link.href = item.id
+          ? `/api/agents/${encodeURIComponent(state.agentId)}/attachments/${encodeURIComponent(item.id)}`
+          : "#";
+        link.textContent = item.name || "file";
+        card.appendChild(link);
+      }
+      parent.appendChild(card);
+    });
+  }
+
   async function sendChat() {
     const text = $("chat-input").value.trim();
-    if (!text || !state.agentId) return;
+    const ready = state.chatDraft.filter((item) => item.status === "ready" && item.id);
+    if ((!text && !ready.length) || !state.agentId || chatDraftBusy()) return;
+    const images = ready.filter((item) => item.kind === "image");
+    const vision = Boolean(
+      state.rawConfig &&
+        state.rawConfig.provider &&
+        state.rawConfig.provider.vision &&
+        state.rawConfig.provider.vision.enabled
+    );
+    const imagesAsFiles = $("chat-images-as-files").checked;
+    if (images.length && !vision && !imagesAsFiles) {
+      setStatus(
+        $("chat-status"),
+        "Vision is disabled. Turn on “Send images as files” or remove the images.",
+        false
+      );
+      return;
+    }
     const continueFromChat = state.chat.hasHistory;
+    const sentAttachments = ready.map((item) => ({
+      id: item.id,
+      name: item.name,
+      media_type: item.media_type,
+      size_bytes: item.size_bytes,
+      kind: item.kind,
+      available: true,
+    }));
     closeEvents();
     state.chat.live = [];
-    state.chat.messages = state.chat.messages.concat([{ role: "user", content: text }]);
+    state.chat.messages = state.chat.messages.concat([
+      { role: "user", content: text, attachments: sentAttachments },
+    ]);
     renderChat();
     $("chat-input").value = "";
+    clearChatDraft();
     const body = {
       prompt: text,
       files: [],
@@ -1586,6 +1756,8 @@
       max_cost: null,
       save_chat_history: true,
       continue_from_chat: continueFromChat,
+      attachment_ids: sentAttachments.map((item) => item.id),
+      images_as_files: imagesAsFiles,
     };
     setRunBusy(true);
     state.chatRunAgent = state.agentId;
@@ -1606,6 +1778,16 @@
           state.chat.messages.pop();
         }
         $("chat-input").value = text;
+        state.chatDraft = sentAttachments.map((item) => ({
+          localId: item.id,
+          id: item.id,
+          name: item.name,
+          media_type: item.media_type,
+          size_bytes: item.size_bytes,
+          kind: item.kind,
+          status: "ready",
+        }));
+        renderChatDraft();
         renderChat();
       }
       setRunBusy(false);
@@ -1722,6 +1904,7 @@
     state.chat.holdLocal = false;
     state.chatEpoch += 1;
     state.chat.meta = null;
+    clearChatDraft();
     renderChat();
     setStatus($("chat-status"), "New chat", true);
   }
@@ -1994,6 +2177,33 @@
     $("btn-chat-send").addEventListener("click", () =>
       sendChat().catch((e) => setStatus($("chat-status"), e.message, false))
     );
+    $("btn-chat-attach").addEventListener("click", () => $("chat-files").click());
+    $("chat-files").addEventListener("change", () => {
+      addDraftFiles($("chat-files").files || []);
+      $("chat-files").value = "";
+    });
+    $("chat-input").addEventListener("paste", (event) => {
+      const files = [...(event.clipboardData && event.clipboardData.files ? event.clipboardData.files : [])];
+      if (!files.length) return;
+      event.preventDefault();
+      addDraftFiles(files);
+    });
+    const drop = $("chat-drop");
+    ["dragenter", "dragover"].forEach((name) => {
+      drop.addEventListener(name, (event) => {
+        event.preventDefault();
+        drop.classList.add("dragover");
+      });
+    });
+    ["dragleave", "drop"].forEach((name) => {
+      drop.addEventListener(name, (event) => {
+        event.preventDefault();
+        drop.classList.remove("dragover");
+      });
+    });
+    drop.addEventListener("drop", (event) => {
+      addDraftFiles(event.dataTransfer ? event.dataTransfer.files : []);
+    });
     $("btn-chat-new").addEventListener("click", () =>
       newChat().catch((e) => setStatus($("chat-status"), e.message, false))
     );

@@ -143,7 +143,7 @@ impl Loggers {
         self.chat_history_path.is_some()
     }
 
-    /// Persists the full chat transcript when chat history logging is enabled.
+    /// Persists the compacted chat window when chat history logging is enabled.
     ///
     /// # Errors
     ///

@@ -1,6 +1,6 @@
 //! One test run at a time: spawn `kbshff run --progress stderr` and fan out NDJSON.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -27,11 +27,13 @@ pub struct JobManager {
 struct JobManagerInner {
     active: Option<ActiveJob>,
     last: Option<Arc<JobHandle>>,
+    uploads: HashMap<String, usize>,
 }
 
 struct ActiveJob {
     handle: Arc<JobHandle>,
     cancel: oneshot::Sender<()>,
+    attachment_ids: BTreeSet<String>,
 }
 
 /// Snapshot of a studio run.
@@ -75,6 +77,12 @@ pub struct StartRunRequest {
     pub save_chat_history: bool,
     #[serde(default)]
     pub continue_from_chat: bool,
+    /// Ready attachment ids owned by this agent home.
+    #[serde(default)]
+    pub attachment_ids: Vec<String>,
+    /// Store images for tools instead of sending them to the model.
+    #[serde(default)]
+    pub images_as_files: bool,
 }
 
 /// Why a run did not start.
@@ -124,11 +132,16 @@ impl JobManager {
         } else {
             None
         };
-        if req.prompt.trim().is_empty() && continue_from.is_none() {
+        if req.prompt.trim().is_empty() && continue_from.is_none() && req.attachment_ids.is_empty()
+        {
             return Err(StartJobError::Invalid(
                 "prompt must not be empty".to_string(),
             ));
         }
+        let home = agent_home(&kbshff.project_root, &agent_id).map_err(StartJobError::Invalid)?;
+        let run_id = new_run_id();
+        let manifest = write_run_manifest(&home, &agent_id, &run_id, &req.attachment_ids)
+            .map_err(StartJobError::Invalid)?;
         let mut guard = self.inner.lock().await;
         let busy = match &guard.active {
             Some(active) => active.handle.is_running().await,
@@ -138,7 +151,6 @@ impl JobManager {
             return Err(StartJobError::Conflict);
         }
 
-        let run_id = new_run_id();
         let (events_tx, _) = broadcast::channel(BROADCAST_CAPACITY);
         let handle = Arc::new(JobHandle {
             run_id: run_id.clone(),
@@ -152,7 +164,14 @@ impl JobManager {
             events_tx,
         });
         let (cancel_tx, cancel_rx) = oneshot::channel();
-        let args = run_args(kbshff, &agent_id, &run_id, &req, continue_from.as_deref());
+        let args = run_args(
+            kbshff,
+            &agent_id,
+            &run_id,
+            &req,
+            continue_from.as_deref(),
+            manifest.as_deref(),
+        );
         let child = spawn_run(&kbshff.bin, &args, &log_dir)
             .await
             .map_err(StartJobError::Invalid)?;
@@ -173,6 +192,7 @@ impl JobManager {
         guard.active = Some(ActiveJob {
             handle: Arc::clone(&handle),
             cancel: cancel_tx,
+            attachment_ids: req.attachment_ids.iter().cloned().collect(),
         });
         Ok(handle)
     }
@@ -210,8 +230,41 @@ impl JobManager {
         guard.active = Some(ActiveJob {
             handle: active.handle,
             cancel: oneshot::channel().0,
+            attachment_ids: active.attachment_ids,
         });
         Ok(())
+    }
+
+    /// Attachment ids belonging to the active run.
+    pub async fn active_attachment_ids(&self) -> BTreeSet<String> {
+        let guard = self.inner.lock().await;
+        guard
+            .active
+            .as_ref()
+            .map(|active| active.attachment_ids.clone())
+            .unwrap_or_default()
+    }
+
+    /// Reserves one of the two in-flight uploads for an agent.
+    pub async fn begin_upload(&self, agent_id: &str) -> bool {
+        let mut guard = self.inner.lock().await;
+        let count = guard.uploads.entry(agent_id.to_string()).or_insert(0);
+        if *count >= kbshff_attachments::MAX_PARALLEL_UPLOADS {
+            return false;
+        }
+        *count += 1;
+        true
+    }
+
+    /// Releases an upload reservation.
+    pub async fn end_upload(&self, agent_id: &str) {
+        let mut guard = self.inner.lock().await;
+        if let Some(count) = guard.uploads.get_mut(agent_id) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                guard.uploads.remove(agent_id);
+            }
+        }
     }
 
     /// Whether a studio `kbshff run` is still in progress.
@@ -349,6 +402,47 @@ pub fn validate_studio_agent_id(agent_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// `{project}/.kuibysheff/homes/<agent>`.
+///
+/// # Errors
+///
+/// Returns an error when the agent id is unsafe or the home path cannot be built.
+pub fn agent_home(project_root: &std::path::Path, agent_id: &str) -> Result<PathBuf, String> {
+    let chat = default_chat_history_path(project_root, agent_id)?;
+    chat.parent()
+        .and_then(|logs| logs.parent())
+        .map(std::path::Path::to_path_buf)
+        .ok_or_else(|| "agent home is unavailable".to_string())
+}
+
+fn write_run_manifest(
+    home: &std::path::Path,
+    agent_id: &str,
+    run_id: &str,
+    ids: &[String],
+) -> Result<Option<PathBuf>, String> {
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    let mut attachments = Vec::with_capacity(ids.len());
+    for id in ids {
+        let attachment = kbshff_attachments::load_ready(home, id)
+            .map_err(|_| format!("attachment `{id}` is not available"))?;
+        attachments.push(attachment);
+    }
+    kbshff_attachments::check_message_limits(&attachments).map_err(|error| error.to_string())?;
+    let destination = home
+        .join("attachments")
+        .join("manifests")
+        .join(format!("{run_id}.json"));
+    if let Some(parent) = destination.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    kbshff_attachments::write_manifest(home, &destination, agent_id, &attachments)
+        .map_err(|error| error.to_string())?;
+    Ok(Some(destination))
+}
+
 /// `{project}/.kuibysheff/homes/<agent>/logs/chat_history.json`.
 ///
 /// # Errors
@@ -400,6 +494,7 @@ fn run_args(
     run_id: &str,
     req: &StartRunRequest,
     continue_from: Option<&std::path::Path>,
+    manifest: Option<&std::path::Path>,
 ) -> Vec<String> {
     let mut args = vec![
         "run".to_string(),
@@ -423,6 +518,13 @@ fn run_args(
     for file in &req.files {
         args.push("--files".to_string());
         args.push(file.display().to_string());
+    }
+    if let Some(path) = manifest {
+        args.push("--attachments-manifest".to_string());
+        args.push(path.display().to_string());
+    }
+    if req.images_as_files {
+        args.push("--images-as-files".to_string());
     }
     if let Some(value) = req.max_iterations {
         args.push("--max-iterations".to_string());
@@ -663,12 +765,14 @@ mod tests {
             max_cost: None,
             save_chat_history: false,
             continue_from_chat: false,
+            attachment_ids: Vec::new(),
+            images_as_files: false,
         }
     }
 
     #[test]
     fn run_args_include_prompt_for_fresh_start() {
-        let args = run_args(&sample_kbshff(), "demo", "run-1", &sample_req(), None);
+        let args = run_args(&sample_kbshff(), "demo", "run-1", &sample_req(), None, None);
         assert!(args.contains(&"--prompt".to_string()));
         assert!(args.contains(&"hello".to_string()));
         assert!(!args.contains(&"--continue-from".to_string()));
@@ -685,6 +789,7 @@ mod tests {
             "run-2",
             &req,
             Some(chat.as_path()),
+            None,
         );
         assert!(!args.contains(&"--prompt".to_string()));
         assert!(args

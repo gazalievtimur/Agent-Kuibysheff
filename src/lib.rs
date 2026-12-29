@@ -45,6 +45,7 @@ pub mod sandbox;
 pub mod tool_api;
 pub mod tools;
 
+pub(crate) mod attachments;
 pub(crate) mod cli;
 pub(crate) mod commands;
 pub(crate) mod context;

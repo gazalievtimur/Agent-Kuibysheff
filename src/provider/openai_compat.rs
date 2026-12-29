@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -134,6 +135,8 @@ pub struct OpenAiCompatClient {
     cfg: ProviderConfig,
     api_key: String,
     accounting: ProviderAccountingOptions,
+    attachment_root: Option<std::path::PathBuf>,
+    images_as_files: bool,
 }
 
 impl OpenAiCompatClient {
@@ -188,7 +191,15 @@ impl OpenAiCompatClient {
             cfg,
             api_key,
             accounting,
+            attachment_root: None,
+            images_as_files: false,
         })
+    }
+
+    /// Points image loading at the agent home for this run.
+    pub fn set_run_attachments(&mut self, home: std::path::PathBuf, images_as_files: bool) {
+        self.attachment_root = Some(home);
+        self.images_as_files = images_as_files;
     }
 
     #[must_use]
@@ -226,7 +237,7 @@ impl OpenAiCompatClient {
             return Ok(format!("GET /models → {status}"));
         }
         if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
-            let snippet = truncate_body(&body, 200);
+            let snippet = redact_body_snippet(&body, 200);
             return Err(Error::HttpStatus {
                 status,
                 body: snippet,
@@ -261,6 +272,8 @@ impl OpenAiCompatClient {
             billable_metrics: draft.billable_metrics,
             reported_cost: draft.reported_cost,
             error: draft.error,
+            finish_reason: None,
+            native_tool_calls: None,
         }
     }
 }
@@ -296,6 +309,31 @@ impl ModelClient for OpenAiCompatClient {
         &self,
         messages: &[ChatMessage],
     ) -> Result<AccountedModelResponse, AccountedProviderError> {
+        let messages = messages.to_vec();
+        let root = self.attachment_root.clone();
+        let images_as_files = self.images_as_files;
+        let vision = self.cfg.vision.clone();
+        let wire_messages = match tokio::task::spawn_blocking(move || {
+            build_wire_messages(&messages, root.as_deref(), images_as_files, &vision)
+        })
+        .await
+        {
+            Ok(Ok(messages)) => messages,
+            Ok(Err(error)) => {
+                return Err(AccountedProviderError {
+                    error,
+                    attempts: Vec::new(),
+                });
+            }
+            Err(error) => {
+                return Err(AccountedProviderError {
+                    error: Error::Attachments {
+                        message: error.to_string(),
+                    },
+                    attempts: Vec::new(),
+                });
+            }
+        };
         let mut retry_index = 0;
         let mut attempts = Vec::new();
         loop {
@@ -307,11 +345,12 @@ impl ModelClient for OpenAiCompatClient {
                 .filter(|effort| !effort.is_empty());
             let body = ChatCompletionRequest {
                 model: &self.cfg.model,
-                messages,
+                messages: &wire_messages,
                 temperature: 0.0,
                 stream: false,
                 reasoning_effort,
                 thinking: self.cfg.thinking,
+                reasoning: reasoning_request(reasoning_effort, self.cfg.thinking),
             };
 
             let occurred_at_ms = now_ms();
@@ -421,7 +460,10 @@ impl ModelClient for OpenAiCompatClient {
                     continue;
                 }
                 return Err(AccountedProviderError {
-                    error: Error::HttpStatus { status, body: text },
+                    error: Error::HttpStatus {
+                        status,
+                        body: redact_body_snippet(&text, 200),
+                    },
                     attempts,
                 });
             }
@@ -492,8 +534,16 @@ impl ModelClient for OpenAiCompatClient {
                     });
                 }
             };
+            let native_tool_calls = choice.message.tool_calls.as_ref().map(Vec::len);
+            if let Some(count) = native_tool_calls.filter(|count| *count > 0) {
+                warn!(
+                    count,
+                    finish_reason = choice.finish_reason.as_deref().unwrap_or(""),
+                    "provider returned native tool_calls; only message.content is used"
+                );
+            }
             let content = extract_content(choice.message.content);
-            attempts.push(self.accounting_attempt(AttemptDraft {
+            let mut attempt = self.accounting_attempt(AttemptDraft {
                 attempt: retry_index + 1,
                 occurred_at_ms,
                 status: Some(status),
@@ -505,7 +555,10 @@ impl ModelClient for OpenAiCompatClient {
                 billable_metrics: extracted.metrics,
                 reported_cost,
                 error: None,
-            }));
+            });
+            attempt.finish_reason = choice.finish_reason;
+            attempt.native_tool_calls = native_tool_calls;
+            attempts.push(attempt);
 
             return Ok(AccountedModelResponse {
                 response: ModelResponse {
@@ -818,15 +871,186 @@ fn extract_content(content: MessageContent) -> String {
 }
 
 #[derive(Debug, Serialize)]
+struct WireMessage {
+    role: &'static str,
+    content: WireContent,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum WireContent {
+    Text(String),
+    Parts(Vec<WirePart>),
+}
+
+#[derive(Debug, Serialize)]
+struct WirePart {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image_url: Option<WireImageUrl>,
+}
+
+#[derive(Debug, Serialize)]
+struct WireImageUrl {
+    url: String,
+}
+
+const MAX_INLINE_BYTES: u64 = 32 * 1024 * 1024;
+
+fn build_wire_messages(
+    messages: &[ChatMessage],
+    root: Option<&Path>,
+    images_as_files: bool,
+    vision: &crate::config::ProviderVisionConfig,
+) -> Result<Vec<WireMessage>, Error> {
+    let mut wire = Vec::with_capacity(messages.len());
+    let mut inline_bytes = 0_u64;
+    let mut image_count = 0_usize;
+    for message in messages {
+        let images: Vec<_> = message
+            .attachments
+            .iter()
+            .filter(|attachment| attachment.kind == crate::provider::AttachmentKind::Image)
+            .collect();
+        if images.is_empty() || images_as_files {
+            wire.push(WireMessage {
+                role: role_name(&message.role),
+                content: WireContent::Text(message.content.to_string()),
+            });
+            continue;
+        }
+        if !vision.enabled {
+            let name = images[0].name.as_str();
+            return Err(Error::Attachments {
+                message: format!(
+                    "image `{name}` was saved, but provider.vision.enabled is false. Send the image as a file or enable vision for this model."
+                ),
+            });
+        }
+        let Some(root) = root else {
+            return Err(Error::Attachments {
+                message: "image attachments need the agent home".to_string(),
+            });
+        };
+        let mut parts = Vec::new();
+        if !message.content.is_empty() {
+            parts.push(WirePart {
+                kind: "text",
+                text: Some(message.content.to_string()),
+                image_url: None,
+            });
+            inline_bytes = inline_bytes
+                .saturating_add(u64::try_from(message.content.len()).unwrap_or(u64::MAX));
+        }
+        for image in images {
+            if !vision
+                .media_types
+                .iter()
+                .any(|allowed| allowed == &image.media_type)
+            {
+                return Err(Error::Attachments {
+                    message: format!(
+                        "image `{}` has type `{}`, which this model's vision config does not allow",
+                        image.name, image.media_type
+                    ),
+                });
+            }
+            if image.size_bytes > vision.max_image_bytes {
+                return Err(Error::Attachments {
+                    message: format!(
+                        "image `{}` is {} bytes; the vision limit is {} bytes",
+                        image.name, image.size_bytes, vision.max_image_bytes
+                    ),
+                });
+            }
+            image_count += 1;
+            if image_count > vision.max_images {
+                return Err(Error::Attachments {
+                    message: format!("the request has more than {} images", vision.max_images),
+                });
+            }
+            let bytes = kbshff_attachments::read_verified(root, image).map_err(|error| {
+                Error::Attachments {
+                    message: error.to_string(),
+                }
+            })?;
+            let encoded =
+                base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
+            let url = format!("data:{};base64,{encoded}", image.media_type);
+            inline_bytes =
+                inline_bytes.saturating_add(u64::try_from(url.len()).unwrap_or(u64::MAX));
+            if inline_bytes > MAX_INLINE_BYTES {
+                return Err(Error::Attachments {
+                    message: format!(
+                        "inline images exceed the {MAX_INLINE_BYTES} byte request limit"
+                    ),
+                });
+            }
+            parts.push(WirePart {
+                kind: "image_url",
+                text: None,
+                image_url: Some(WireImageUrl { url }),
+            });
+        }
+        wire.push(WireMessage {
+            role: role_name(&message.role),
+            content: WireContent::Parts(parts),
+        });
+    }
+    Ok(wire)
+}
+
+fn role_name(role: &crate::provider::ChatRole) -> &'static str {
+    match role {
+        crate::provider::ChatRole::System => "system",
+        crate::provider::ChatRole::User => "user",
+        crate::provider::ChatRole::Assistant => "assistant",
+    }
+}
+
+fn redact_body_snippet(body: &str, max_chars: usize) -> String {
+    if body.contains("data:image") || body.contains(";base64,") {
+        return format!("[redacted body {} bytes]", body.len());
+    }
+    truncate_body(body, max_chars)
+}
+
+#[derive(Debug, Serialize)]
 struct ChatCompletionRequest<'a> {
     model: &'a str,
-    messages: &'a [ChatMessage],
+    messages: &'a [WireMessage],
     temperature: f32,
     stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning_effort: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     thinking: Option<bool>,
+    /// Aggregators such as Polza ignore the top-level `reasoning_effort` / `thinking`
+    /// and read only this object.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning: Option<ReasoningRequest<'a>>,
+}
+
+#[derive(Debug, Serialize)]
+struct ReasoningRequest<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effort: Option<&'a str>,
+}
+
+fn reasoning_request(effort: Option<&str>, thinking: Option<bool>) -> Option<ReasoningRequest<'_>> {
+    match (thinking, effort) {
+        (None, None) => None,
+        (Some(false), _) => Some(ReasoningRequest {
+            enabled: Some(false),
+            effort: None,
+        }),
+        (enabled, effort) => Some(ReasoningRequest { enabled, effort }),
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -837,11 +1061,15 @@ struct ChatCompletionResponse {
 #[derive(Debug, Deserialize)]
 struct ChatChoice {
     message: ChatAssistantMessage,
+    #[serde(default)]
+    finish_reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct ChatAssistantMessage {
     content: MessageContent,
+    #[serde(default)]
+    tool_calls: Option<Vec<serde::de::IgnoredAny>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -878,31 +1106,41 @@ mod tests {
             effort: None,
             thinking: None,
             history: crate::config::ProviderHistoryConfig::default(),
+            vision: crate::config::ProviderVisionConfig::default(),
         }
     }
 
-    fn completion_request<'a>(
-        messages: &'a [ChatMessage],
-        reasoning_effort: Option<&'a str>,
+    fn completion_json(
+        messages: &[ChatMessage],
+        reasoning_effort: Option<&str>,
         thinking: Option<bool>,
-    ) -> ChatCompletionRequest<'a> {
-        ChatCompletionRequest {
-            model: "test-model",
+    ) -> Value {
+        let wire = build_wire_messages(
             messages,
+            None,
+            false,
+            &crate::config::ProviderVisionConfig::default(),
+        )
+        .expect("text wire");
+        let body = ChatCompletionRequest {
+            model: "test-model",
+            messages: &wire,
             temperature: 0.0,
             stream: false,
             reasoning_effort,
             thinking,
-        }
+            reasoning: reasoning_request(reasoning_effort, thinking),
+        };
+        serde_json::to_value(&body).expect("json")
     }
 
     #[test]
     fn completion_request_omits_unset_reasoning_fields() {
         let messages = [ChatMessage::new(ChatRole::User, "hi")];
-        let body = completion_request(&messages, None, None);
-        let value = serde_json::to_value(&body).expect("json");
+        let value = completion_json(&messages, None, None);
         assert!(value.get("reasoning_effort").is_none());
         assert!(value.get("thinking").is_none());
+        assert!(value.get("reasoning").is_none());
         assert_eq!(value["temperature"], Value::from(0.0));
         assert_eq!(value["stream"], Value::Bool(false));
     }
@@ -910,10 +1148,24 @@ mod tests {
     #[test]
     fn completion_request_includes_reasoning_fields() {
         let messages = [ChatMessage::new(ChatRole::User, "hi")];
-        let body = completion_request(&messages, Some("high"), Some(false));
-        let value = serde_json::to_value(&body).expect("json");
+        let value = completion_json(&messages, Some("high"), Some(false));
         assert_eq!(value["reasoning_effort"], Value::from("high"));
         assert_eq!(value["thinking"], Value::Bool(false));
+        assert_eq!(value["reasoning"], serde_json::json!({"enabled": false}));
+    }
+
+    #[test]
+    fn completion_request_reasoning_object_carries_effort_when_thinking_is_on() {
+        let messages = [ChatMessage::new(ChatRole::User, "hi")];
+        let value = completion_json(&messages, Some("high"), Some(true));
+        assert_eq!(
+            value["reasoning"],
+            serde_json::json!({"enabled": true, "effort": "high"})
+        );
+        let value = completion_json(&messages, Some("low"), None);
+        assert_eq!(value["reasoning"], serde_json::json!({"effort": "low"}));
+        let value = completion_json(&messages, None, Some(true));
+        assert_eq!(value["reasoning"], serde_json::json!({"enabled": true}));
     }
 
     #[tokio::test]
@@ -941,6 +1193,81 @@ mod tests {
         let body: Value = requests[0].body_json().expect("json");
         assert_eq!(body["reasoning_effort"], Value::from("high"));
         assert_eq!(body["thinking"], Value::Bool(false));
+        assert_eq!(body["reasoning"], serde_json::json!({"enabled": false}));
+        assert!(body["messages"][0]["content"].is_string());
+        assert!(body.get("storage_ref").is_none());
+    }
+
+    #[tokio::test]
+    async fn image_request_sends_data_url_bytes_and_hides_storage_fields() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let source = dir.path().join("shot.png");
+        let png = b"\x89PNG\r\n\x1a\nhello";
+        std::fs::write(&source, png).expect("png");
+        let attachment =
+            kbshff_attachments::ingest_path(dir.path(), &source, Some("shot.png")).expect("ingest");
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "choices": [{"message": {"content": "seen"}}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+            })))
+            .mount(&server)
+            .await;
+        let mut cfg = test_config(&format!("{}/v1", server.uri()));
+        cfg.vision.enabled = true;
+        let mut client = OpenAiCompatClient::new(cfg).expect("client");
+        client.set_run_attachments(dir.path().to_path_buf(), false);
+        client
+            .complete(&[ChatMessage::with_attachments(
+                ChatRole::User,
+                "look",
+                vec![attachment.clone()],
+            )
+            .expect("message")])
+            .await
+            .expect("complete");
+        let requests = server.received_requests().await.expect("requests");
+        let body: Value = requests[0].body_json().expect("json");
+        let raw = String::from_utf8_lossy(&requests[0].body);
+        assert!(!raw.contains("storage_ref"));
+        assert!(!raw.contains(&attachment.sha256));
+        let url = body["messages"][0]["content"][1]["image_url"]["url"]
+            .as_str()
+            .expect("url");
+        let encoded = url.split_once(",").expect("data url").1;
+        let decoded = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded)
+            .expect("decode");
+        assert_eq!(decoded, png);
+    }
+
+    #[tokio::test]
+    async fn disabled_vision_does_not_call_the_provider() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let source = dir.path().join("shot.png");
+        std::fs::write(&source, b"\x89PNG\r\n\x1a\nhello").expect("png");
+        let attachment =
+            kbshff_attachments::ingest_path(dir.path(), &source, Some("shot.png")).expect("ingest");
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "choices": [{"message": {"content": "no"}}]
+            })))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let mut client =
+            OpenAiCompatClient::new(test_config(&format!("{}/v1", server.uri()))).expect("client");
+        client.set_run_attachments(dir.path().to_path_buf(), false);
+        let error = client
+            .complete(&[
+                ChatMessage::with_attachments(ChatRole::User, "", vec![attachment])
+                    .expect("message"),
+            ])
+            .await
+            .expect_err("vision");
+        assert!(error.to_string().contains("vision"));
     }
 
     #[test]
@@ -1004,6 +1331,69 @@ mod tests {
             .await
             .expect("complete");
         assert_eq!(response.content, "ok");
+    }
+
+    #[tokio::test]
+    async fn accounted_response_records_finish_reason_and_native_tool_calls() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "choices": [{
+                    "finish_reason": "tool_calls",
+                    "message": {
+                        "content": "",
+                        "tool_calls": [{
+                            "id": "call-1",
+                            "type": "function",
+                            "function": {"name": "read", "arguments": "{}"}
+                        }]
+                    }
+                }],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+            })))
+            .mount(&server)
+            .await;
+
+        let client =
+            OpenAiCompatClient::new(test_config(&format!("{}/v1", server.uri()))).expect("client");
+        let accounted = client
+            .complete_accounted(&[ChatMessage::new(ChatRole::User, "hi")])
+            .await
+            .expect("complete");
+
+        let attempt = &accounted.attempts[0];
+        assert_eq!(attempt.finish_reason.as_deref(), Some("tool_calls"));
+        assert_eq!(attempt.native_tool_calls, Some(1));
+        let logged = serde_json::to_value(attempt).expect("serialize");
+        assert_eq!(logged["finish_reason"], "tool_calls");
+        assert_eq!(logged["native_tool_calls"], 1);
+    }
+
+    #[tokio::test]
+    async fn accounted_response_without_tool_calls_omits_the_count() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "choices": [{"finish_reason": "stop", "message": {"content": "ok"}}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+            })))
+            .mount(&server)
+            .await;
+
+        let client =
+            OpenAiCompatClient::new(test_config(&format!("{}/v1", server.uri()))).expect("client");
+        let accounted = client
+            .complete_accounted(&[ChatMessage::new(ChatRole::User, "hi")])
+            .await
+            .expect("complete");
+
+        let attempt = &accounted.attempts[0];
+        assert_eq!(attempt.finish_reason.as_deref(), Some("stop"));
+        assert_eq!(attempt.native_tool_calls, None);
+        let logged = serde_json::to_value(attempt).expect("serialize");
+        assert!(logged.get("native_tool_calls").is_none());
     }
 
     #[tokio::test]

@@ -131,14 +131,52 @@ impl AgentEngine {
                 }
             }
 
-            let write_path = if server == "home" && tool == "write" {
-                arguments
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .map(normalize_home_path)
-            } else {
-                None
-            };
+            if let Some(error) = placeholder_write_error(&server, &tool, &arguments) {
+                warn!(
+                    iteration,
+                    tool = %qualified_tool,
+                    "rejecting home.write of the history placeholder"
+                );
+                self.log_tool_event(
+                    "tool_call_failed",
+                    json!({
+                        "iteration": iteration,
+                        "server": server,
+                        "tool": tool,
+                        "ok": false,
+                        "error": error,
+                    }),
+                )
+                .await;
+                events.emit(AgentEvent::ToolStart {
+                    id: tool_call_id.clone(),
+                    server: server.clone(),
+                    tool: tool.clone(),
+                    arguments: arguments.clone(),
+                });
+                events.emit(AgentEvent::ToolFinish {
+                    id: tool_call_id,
+                    ok: false,
+                    output: json!({ "error": error }),
+                });
+                push_message(
+                    &mut state.messages,
+                    &mut state.full_history,
+                    ChatMessage::new(
+                        ChatRole::User,
+                        model_tool_result(json!({
+                            "tool_result": {
+                                "server": server,
+                                "tool": tool,
+                                "error": error
+                            }
+                        })),
+                    ),
+                    history,
+                    model_prefix,
+                );
+                continue;
+            }
 
             self.log_tool_event(
                 "tool_call_started",
@@ -244,9 +282,6 @@ impl AgentEngine {
             state.diag.tools_executed = state.diag.tools_executed.saturating_add(1);
             if server == "home" && tool == "write" {
                 state.diag.home_write_ok = true;
-                if let Some(path) = write_path.as_deref() {
-                    compact_executed_writes(&mut state.messages, &mut state.full_history, path);
-                }
             }
             if server == "home" && tool == "run" {
                 state.diag.home_run_ok = true;

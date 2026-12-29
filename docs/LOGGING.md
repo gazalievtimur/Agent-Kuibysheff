@@ -7,7 +7,7 @@ By default the agent writes detailed logs under `~/.agent-kuibysheff/logs`:
 | `agent.trace.log` | Technical `tracing` output (also mirrored to stderr) |
 | `ai_usage.jsonl` | Structured AI completion, provider-attempt, token, and cost events (when `enable_ai_log: true`) |
 | `mcp_usage.jsonl` | Structured MCP tool events (when `enable_mcp_log: true`) |
-| `chat_history.json` | Full unpruned chat transcript (when `enable_chat_history: true` or `--save-chat-history`). Used by `--continue-from` / Studio **Продолжить** to resume a run |
+| `chat_history.json` | Compacted chat window for resume (when `enable_chat_history: true` or `--save-chat-history`). Same pruning/compaction policy as the model context (`provider.history`). Used by `--continue-from` / Studio **Продолжить** |
 
 Override the base directory with any of:
 
@@ -28,7 +28,7 @@ AI/MCP JSONL sinks apply redaction before write (chat history and `agent.trace.l
 
 Defaults: `enabled: true`, `max_string_chars: 4096`. Set `enabled: false` for legacy full payloads.
 
-Enable full chat history from the CLI:
+Enable chat history persistence from the CLI:
 
 ```powershell
 cargo run --bin kbshff -- run ... --save-chat-history
@@ -46,6 +46,15 @@ cargo run --bin kbshff -- run `
 
 The path must stay under `--project-root` and outside `.kuibysheff/protected/`.
 Studio Test run writes the same file under `{home}/logs/` via `AGENT_LOG_DIR`.
+
+Chat history schema 3 stores attachment metadata (`id`, display name, sniffed
+media type, size, kind, and an internal storage path). It does not store file
+bytes or base64. Schema 2 files still load; they simply have no attachments.
+The bytes live beside the home in `attachments/<id>/blob`. Deleting
+`chat_history.json` does not delete those bytes in the same request. A sweep
+removes unreferenced ready files and unfinished uploads after 24 hours.
+Provider request logs redact data URLs, so an image payload is not copied
+into the trace.
 
 Example:
 

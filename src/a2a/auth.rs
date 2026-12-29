@@ -130,8 +130,10 @@ mod tests {
     #[test]
     fn from_env_rejects_empty() {
         let _env = crate::test_env::lock_test_env();
-        let _empty = crate::test_env::EnvRestore::set("A2A_TEST_TOKEN_EMPTY", "   ");
-        assert!(BearerToken::from_env("A2A_TEST_TOKEN_EMPTY").is_err());
+        for value in ["", "   "] {
+            let _empty = crate::test_env::EnvRestore::set("A2A_TEST_TOKEN_EMPTY", value);
+            assert!(BearerToken::from_env("A2A_TEST_TOKEN_EMPTY").is_err());
+        }
     }
 
     #[tokio::test]

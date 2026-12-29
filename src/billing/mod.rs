@@ -311,6 +311,12 @@ pub struct ProviderAttemptAccounting {
     pub billable_metrics: BTreeMap<BillableMetric, u64>,
     pub reported_cost: Option<ReportedCost>,
     pub error: Option<String>,
+    /// `choices[0].finish_reason` of a successful response.
+    pub finish_reason: Option<String>,
+    /// Count of `choices[0].message.tool_calls`. The loop never sends `tools`
+    /// and reads only `content`, so a non-zero count marks a native call it ignored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_tool_calls: Option<usize>,
 }
 
 impl ProviderAttemptAccounting {
@@ -1117,6 +1123,8 @@ mod tests {
             ]),
             reported_cost: None,
             error: None,
+            finish_reason: None,
+            native_tool_calls: None,
         }
     }
 

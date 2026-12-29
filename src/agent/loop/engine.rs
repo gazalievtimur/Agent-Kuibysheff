@@ -13,7 +13,7 @@ use super::directive::{
     ToolCallDirective,
 };
 use super::history::{
-    compact_executed_writes, prune_message_history, push_message, PromptObservation,
+    placeholder_write_error, prune_message_history, push_message, PromptObservation,
     HISTORY_PREFIX_LEN,
 };
 use crate::access::QualifiedTool;
@@ -28,8 +28,10 @@ use crate::prompt::AGENT_AS_MCP_BLOCK;
 use crate::provider::{ChatMessage, ChatRole, ModelClient};
 use crate::tool_api::ToolExecutor;
 
-const REJECTED_ASSISTANT: &str =
-    r#"{"done":false,"thought":"previous reply was not executed","tool_calls":[],"result":null}"#;
+/// Turns without a tool call and without `done`, counted since the last tool call.
+const IDLE_TURN_STOP_LIMIT: u32 = 5;
+const IDLE_TURN_STOP: &str = "Execution stopped: the model kept replying without a tool call and without done, so the run made no progress.";
+const IDLE_TURN_HINT: &str = "The previous reply had an empty tool_calls list and done=false, so nothing happened. Take the next step now: put at least one call into tool_calls, or set done to true with a result when the work is finished.";
 /// Consecutive replies that declare `body: "raw"` and send no `<<<FILE` body.
 const MISSING_RAW_BODY_STOP_LIMIT: u32 = 3;
 const MISSING_RAW_BODY_STOP: &str = "Execution stopped: file was not written because the reply declared a raw home.write body and did not send file bytes.";
@@ -208,6 +210,7 @@ impl AgentEngine {
             diag,
             absent_paths,
             missing_raw_body_streak,
+            idle_turns: 0,
             prompt_observation: PromptObservation::default(),
         };
         loop {
@@ -339,6 +342,7 @@ impl AgentEngine {
 #[derive(Debug, Default, Clone, Copy)]
 struct RunDiagnostics {
     parse_failures: u32,
+    native_markup_recovered: u32,
     tools_executed: u32,
     home_write_ok: bool,
     home_run_ok: bool,
@@ -354,6 +358,8 @@ struct RunState {
     diag: RunDiagnostics,
     absent_paths: HashSet<String>,
     missing_raw_body_streak: u32,
+    /// Idle turns since the last tool call. A rejected reply does not reset it.
+    idle_turns: u32,
     /// Last provider-reported prompt size, for the next token estimate.
     prompt_observation: PromptObservation,
 }
