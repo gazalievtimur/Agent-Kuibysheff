@@ -56,6 +56,15 @@ impl ToolDescriptor {
 /// How `home.write` is described to the model through Agent As MCP.
 pub const HOME_WRITE_DESCRIPTION: &str = "Write a file under the agent home directory. Put the entire file text in arguments.content as one JSON string; escape quotes and newlines by JSON rules. File type does not select the field. Omit content and set body to \"raw\" only after a previous home.write of the same path was not executed because the JSON object was unterminated. Then mode is create, and after the JSON object write a newline, <<<FILE, a newline, the file bytes, a newline, and FILE>>>. Use mode append only after a previous home.write of the same path succeeded and the tool result includes bytes_written. A rejected turn writes nothing. One home.write per turn. Setting content and body \"raw\" together is rejected.";
 
+/// Canonical workspace search tool.
+pub const SEARCH_IN_FILES: &str = "local_tools.search_in_files";
+/// Compatibility alias for [`SEARCH_IN_FILES`].
+pub const SEARCH_DOCS_ALIAS: &str = "local_tools.search_docs";
+
+const SEARCH_IN_FILES_DESCRIPTION: &str = "Search workspace files. kind is string (default) or binary. String search matches one literal phrase case-insensitively in UTF-8 text files. Binary search takes a hex query and returns file, offset, and a short hex snippet from binary files. skip_dirs adds folder names for this call. include_dirs walks names from the config skip list. max_results defaults to 8 and is at most 100. .kuibysheff and protected stay closed.";
+const SEARCH_IN_FILES_SCHEMA: &str = r#"{"type":"object","properties":{"query":{"type":"string"},"kind":{"type":"string","enum":["string","binary"],"default":"string"},"max_results":{"type":"integer","minimum":1,"maximum":100},"skip_dirs":{"type":"array","items":{"type":"string"}},"include_dirs":{"type":"array","items":{"type":"string"}}},"required":["query"],"additionalProperties":false}"#;
+const SEARCH_IN_FILES_PROMPT_ARGS: &str = r#"{"query":"phrase","kind":"string","max_results":8,"skip_dirs":["vendor"],"include_dirs":[".code-index"]}"#;
+
 /// Canonical built-in catalog. Policy, prompt, and availability derive from this slice.
 pub const BUILTINS: &[ToolDescriptor] = &[
     ToolDescriptor {
@@ -103,15 +112,15 @@ pub const BUILTINS: &[ToolDescriptor] = &[
         prompt: BuiltinPrompt::HomeRun,
     },
     ToolDescriptor {
-        name: "local_tools.search_docs",
+        name: SEARCH_IN_FILES,
         server: "local_tools",
-        tool: "search_docs",
-        description: "Search documentation and source files in the workspace. No silent file-count/depth/size caps; only max_results limits returned hits.",
-        schema_json: r#"{"type":"object","properties":{"query":{"type":"string"},"max_results":{"type":"integer","minimum":1,"maximum":100}},"required":["query"],"additionalProperties":false}"#,
+        tool: "search_in_files",
+        description: SEARCH_IN_FILES_DESCRIPTION,
+        schema_json: SEARCH_IN_FILES_SCHEMA,
         legacy_default: true,
         requires_programs: false,
         handler: BuiltinHandlerId::LocalTools,
-        prompt: BuiltinPrompt::StaticArgs(r#"{"query":"phrase","max_results":8}"#),
+        prompt: BuiltinPrompt::StaticArgs(SEARCH_IN_FILES_PROMPT_ARGS),
     },
     ToolDescriptor {
         name: "local_tools.read_file",
@@ -410,9 +419,44 @@ pub fn config_tool_names() -> impl Iterator<Item = &'static str> {
         .map(|d| d.name)
 }
 
+/// Maps a built-in alias to its canonical qualified name.
+///
+/// `local_tools.search_docs` becomes `local_tools.search_in_files`. Other names are unchanged.
+#[must_use]
+pub fn canonical_builtin_name(name: &str) -> &str {
+    if name == SEARCH_DOCS_ALIAS {
+        SEARCH_IN_FILES
+    } else {
+        name
+    }
+}
+
+/// Canonical server and tool segments for a built-in call.
+///
+/// `local_tools` / `search_docs` maps to `search_in_files`. Other pairs are unchanged.
+#[must_use]
+pub fn canonical_builtin_call<'a>(server: &'a str, tool: &'a str) -> (&'a str, &'a str) {
+    if server == "local_tools" && tool == "search_docs" {
+        ("local_tools", "search_in_files")
+    } else {
+        (server, tool)
+    }
+}
+
+/// Compatibility alias tool segment for a canonical built-in, if one exists.
+#[must_use]
+pub fn builtin_alias_tool(server: &str, tool: &str) -> Option<&'static str> {
+    if server == "local_tools" && tool == "search_in_files" {
+        Some("search_docs")
+    } else {
+        None
+    }
+}
+
 #[must_use]
 pub fn is_known_builtin(name: &str) -> bool {
-    BUILTINS.iter().any(|d| d.name == name)
+    let canonical = canonical_builtin_name(name);
+    BUILTINS.iter().any(|d| d.name == canonical)
 }
 
 #[must_use]
@@ -422,12 +466,14 @@ pub fn is_builtin_server(server: &str) -> bool {
 
 #[must_use]
 pub fn lookup(server: &str, tool: &str) -> Option<&'static ToolDescriptor> {
+    let (server, tool) = canonical_builtin_call(server, tool);
     BUILTINS.iter().find(|d| d.matches(server, tool))
 }
 
 #[must_use]
 pub fn lookup_qualified(name: &str) -> Option<&'static ToolDescriptor> {
-    BUILTINS.iter().find(|d| d.name == name)
+    let canonical = canonical_builtin_name(name);
+    BUILTINS.iter().find(|d| d.name == canonical)
 }
 
 /// Handler for a built-in server namespace (used for dispatch before MCP fallthrough).
@@ -540,7 +586,7 @@ mod tests {
                 "home.read",
                 "home.write",
                 "home.run",
-                "local_tools.search_docs",
+                "local_tools.search_in_files",
                 "local_tools.read_file",
                 "profile.list_skill",
                 "profile.read_skill",
@@ -582,5 +628,25 @@ mod tests {
             assert!(is_known_builtin(name));
             assert!(lookup_qualified(name).is_some());
         }
+    }
+
+    #[test]
+    fn search_docs_alias_resolves_to_search_in_files() {
+        assert!(is_known_builtin(SEARCH_DOCS_ALIAS));
+        assert_eq!(canonical_builtin_name(SEARCH_DOCS_ALIAS), SEARCH_IN_FILES);
+        assert_eq!(
+            canonical_builtin_call("local_tools", "search_docs"),
+            ("local_tools", "search_in_files")
+        );
+        assert_eq!(
+            builtin_alias_tool("local_tools", "search_in_files"),
+            Some("search_docs")
+        );
+        let by_alias = lookup("local_tools", "search_docs").expect("alias lookup");
+        assert_eq!(by_alias.name, SEARCH_IN_FILES);
+        assert_eq!(by_alias.tool, "search_in_files");
+        let by_qualified = lookup_qualified(SEARCH_DOCS_ALIAS).expect("qualified alias");
+        assert_eq!(by_qualified.name, SEARCH_IN_FILES);
+        assert!(!is_known_builtin("local_tools.search_docs_extra"));
     }
 }

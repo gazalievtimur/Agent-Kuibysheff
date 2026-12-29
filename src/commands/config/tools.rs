@@ -9,6 +9,7 @@ use crate::access::known_builtins;
 use crate::cli::{ConfigArgs, ToolsCmd};
 use crate::mcp::stdio_client::{McpIsolationContext, McpRegistry};
 use crate::tool_api::ToolExecutor;
+use crate::tools::registry;
 
 use super::common::{load_profile, parse_skills};
 use super::{emit_ok, ConfigCmdError};
@@ -40,13 +41,17 @@ fn effective_tools(
     connect: bool,
 ) -> Result<EffectiveTools, ConfigCmdError> {
     let catalog = parse_skills(&profile.settings)?;
-    let skill_tools: BTreeSet<String> = catalog.allowed_tool_set().into_iter().collect();
+    let skill_tools: BTreeSet<String> = catalog
+        .allowed_tool_set()
+        .into_iter()
+        .map(|name| registry::canonical_builtin_name(&name).to_string())
+        .collect();
 
     let access_builtins: BTreeSet<String> = profile
         .access
         .allowed_builtins()
         .iter()
-        .map(|t| t.qualified())
+        .map(|t| registry::canonical_builtin_name(&t.qualified()).to_string())
         .collect();
 
     let builtin_names: HashSet<&str> = known_builtins().collect();

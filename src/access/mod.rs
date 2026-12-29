@@ -346,7 +346,7 @@ impl ResolvedAccessPolicy {
 
     #[must_use]
     pub fn allows_builtin(&self, tool: &QualifiedTool) -> bool {
-        self.allowed_builtins.contains(tool)
+        builtin_set_grants(&self.allowed_builtins, tool)
     }
 
     #[must_use]
@@ -439,7 +439,7 @@ impl EffectiveToolPolicy {
         let known = parse_known_builtins(known_builtins());
         let mut tools = BTreeSet::new();
         for tool in &known {
-            if access.allows_builtin(tool) && skills_allowed.contains(tool) {
+            if access.allows_builtin(tool) && builtin_set_grants(skills_allowed, tool) {
                 tools.insert(tool.clone());
             }
         }
@@ -478,11 +478,12 @@ impl EffectiveToolPolicy {
 
     #[must_use]
     pub fn allows(&self, tool: &QualifiedTool) -> bool {
-        self.tools.contains(tool)
+        builtin_set_grants(&self.tools, tool)
     }
 
     #[must_use]
     pub fn allows_server_tool(&self, server: &str, tool: &str) -> bool {
+        let (server, tool) = registry::canonical_builtin_call(server, tool);
         QualifiedTool::new(server, tool)
             .map(|qualified| self.tools.contains(&qualified))
             .unwrap_or(false)
@@ -648,12 +649,13 @@ fn validate_builtins_list(builtins: &[String]) -> Result<(), AccessError> {
             AccessError::Validation(format!("access.tools.builtins: {reason}"))
         })?;
         let qualified = tool.qualified();
-        if !registry::is_known_builtin(&qualified) {
+        let canonical = registry::canonical_builtin_name(&qualified);
+        if !registry::is_known_builtin(canonical) {
             return Err(AccessError::Validation(format!(
                 "unknown built-in tool `{qualified}` in `access.tools.builtins`"
             )));
         }
-        if !seen.insert(qualified.clone()) {
+        if !seen.insert(canonical.to_string()) {
             return Err(AccessError::Validation(format!(
                 "duplicate built-in tool `{qualified}` in `access.tools.builtins`"
             )));
@@ -759,9 +761,10 @@ fn resolve_builtins(tools: &ToolsPolicyConfig) -> Result<BTreeSet<QualifiedTool>
     validate_builtins_list(&tools.builtins)?;
     let mut set = BTreeSet::new();
     for raw in &tools.builtins {
-        set.insert(QualifiedTool::parse(raw).map_err(|reason| {
+        let tool = QualifiedTool::parse(raw).map_err(|reason| {
             AccessError::Validation(format!("access.tools.builtins: {reason}"))
-        })?);
+        })?;
+        set.insert(canonical_qualified_builtin(&tool));
     }
     Ok(set)
 }
@@ -911,6 +914,25 @@ fn resolve_against_config_dir(config_dir: &Path, path: &Path) -> PathBuf {
     } else {
         config_dir.join(path)
     }
+}
+
+fn canonical_qualified_builtin(tool: &QualifiedTool) -> QualifiedTool {
+    let (server, name) = registry::canonical_builtin_call(tool.server(), tool.tool());
+    if server == tool.server() && name == tool.tool() {
+        tool.clone()
+    } else {
+        QualifiedTool::new(server, name).unwrap_or_else(|_| tool.clone())
+    }
+}
+
+fn builtin_set_grants(set: &BTreeSet<QualifiedTool>, tool: &QualifiedTool) -> bool {
+    let canonical = canonical_qualified_builtin(tool);
+    if set.contains(&canonical) || set.contains(tool) {
+        return true;
+    }
+    registry::builtin_alias_tool(canonical.server(), canonical.tool())
+        .and_then(|alias| QualifiedTool::new(canonical.server(), alias).ok())
+        .is_some_and(|alias| set.contains(&alias))
 }
 
 fn parse_known_builtins(names: impl IntoIterator<Item = &'static str>) -> BTreeSet<QualifiedTool> {
@@ -1144,6 +1166,52 @@ mod tests {
         };
         let err = validate_access_config(Some(&access), None::<&str>).expect_err("unknown");
         assert!(err.to_string().contains("unknown built-in"));
+    }
+
+    #[test]
+    fn search_docs_alias_grants_canonical_search_in_files() {
+        let access_cfg = AccessPolicyConfig {
+            tools: ToolsPolicyConfig {
+                builtins: vec!["local_tools.search_docs".to_string()],
+            },
+            ..AccessPolicyConfig::default()
+        };
+        validate_access_config(Some(&access_cfg), None::<&str>).expect("alias is known");
+        let resolved = resolve_builtins(&access_cfg.tools).expect("resolve alias");
+        let canonical = QualifiedTool::parse("local_tools.search_in_files").unwrap();
+        let alias = QualifiedTool::parse("local_tools.search_docs").unwrap();
+        assert!(resolved.contains(&canonical));
+        assert!(!resolved.contains(&alias));
+
+        let access = ResolvedAccessPolicy {
+            allowed_builtins: resolved,
+            ..ResolvedAccessPolicy::legacy()
+        };
+        assert!(access.allows_builtin(&canonical));
+        assert!(access.allows_builtin(&alias));
+
+        let skills = BTreeSet::from([alias.clone()]);
+        let effective = EffectiveToolPolicy::compile(&access, &skills, []);
+        assert!(effective.allows(&canonical));
+        assert!(effective.allows(&alias));
+        assert!(effective.allows_server_tool("local_tools", "search_in_files"));
+        assert!(effective.allows_server_tool("local_tools", "search_docs"));
+        assert_eq!(
+            effective.advertised(),
+            vec!["local_tools.search_in_files".to_string()]
+        );
+
+        let duplicate = AccessPolicyConfig {
+            tools: ToolsPolicyConfig {
+                builtins: vec![
+                    "local_tools.search_docs".to_string(),
+                    "local_tools.search_in_files".to_string(),
+                ],
+            },
+            ..AccessPolicyConfig::default()
+        };
+        let err = validate_access_config(Some(&duplicate), None::<&str>).expect_err("duplicate");
+        assert!(err.to_string().contains("duplicate"));
     }
 
     #[test]
