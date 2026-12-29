@@ -630,7 +630,8 @@ pub async fn run_agent_prompt(args: AgentPromptArgs) -> Result<RunOutput> {
         config_dir.as_deref(),
     );
     let workspace_policy = WorkspaceFsPolicy::from_access(&access_policy);
-    let local_tools = LocalTools::new(&workspace_root, workspace_policy)
+    let skip_dirs = workspace_policy.skip_dirs().to_vec();
+    let local_tools = LocalTools::new(&workspace_root, workspace_policy, skip_dirs)
         .await
         .with_context(|| {
             format!(

@@ -19,8 +19,9 @@ use thiserror::Error;
 use crate::tools::registry;
 
 pub use config::{
-    AccessModeField, AccessPolicyConfig, FilesystemPolicyConfig, HomeFsPolicyConfig,
-    ProgramPolicyConfig, RunPolicyConfig, ToolsPolicyConfig, WorkspacePolicyConfig,
+    default_workspace_skip_dirs, AccessModeField, AccessPolicyConfig, FilesystemPolicyConfig,
+    HomeFsPolicyConfig, ProgramPolicyConfig, RunPolicyConfig, ToolsPolicyConfig,
+    WorkspacePolicyConfig, DEFAULT_WORKSPACE_SKIP_DIRS,
 };
 pub use paths::{
     workspace_root_for_run, HomeFsPolicy, InputFilesPolicy, PathGrantScope, WorkspaceFsPolicy,
@@ -306,6 +307,8 @@ pub struct ResolvedProgramPolicy {
 pub struct ResolvedWorkspacePolicy {
     pub root: CanonicalRoot,
     pub read: Vec<RelativeGrant>,
+    /// Directory names skipped by workspace search after applying config defaults.
+    pub skip_dirs: Vec<String>,
 }
 
 /// Immutable access policy for a single agent run.
@@ -619,6 +622,9 @@ pub fn validate_access_config(
             ));
         }
         validate_relative_grant_list(&workspace.read, "filesystem.workspace.read")?;
+        if let Some(skip_dirs) = &workspace.skip_dirs {
+            validate_workspace_skip_dirs(skip_dirs)?;
+        }
     }
 
     for root in &access.filesystem.input_roots {
@@ -662,6 +668,29 @@ fn validate_relative_grant_list(grants: &[String], field: &str) -> Result<(), Ac
             .map_err(|reason| AccessError::Validation(format!("`access.{field}`: {reason}")))?;
     }
     Ok(())
+}
+
+fn validate_workspace_skip_dirs(skip_dirs: &[String]) -> Result<(), AccessError> {
+    for name in skip_dirs {
+        if !is_skip_dir_name(name) {
+            return Err(AccessError::Validation(format!(
+                "`access.filesystem.workspace.skip_dirs` entries must be directory names, got `{name}`"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn is_skip_dir_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains('/') && !name.contains('\\')
+}
+
+fn resolve_workspace_skip_dirs(skip_dirs: Option<&[String]>) -> Result<Vec<String>, AccessError> {
+    let Some(names) = skip_dirs else {
+        return Ok(config::default_workspace_skip_dirs());
+    };
+    validate_workspace_skip_dirs(names)?;
+    Ok(names.to_vec())
 }
 
 fn validate_run_limits(run: &RunPolicyConfig) -> Result<(), AccessError> {
@@ -783,7 +812,12 @@ fn resolve_workspace(
             return Err(AccessError::Validation(reason));
         }
     }
-    Ok(Some(ResolvedWorkspacePolicy { root, read }))
+    let skip_dirs = resolve_workspace_skip_dirs(workspace.skip_dirs.as_deref())?;
+    Ok(Some(ResolvedWorkspacePolicy {
+        root,
+        read,
+        skip_dirs,
+    }))
 }
 
 fn resolve_input_roots(
@@ -972,6 +1006,7 @@ mod tests {
                 workspace: Some(WorkspacePolicyConfig {
                     root: PathBuf::from("workspace"),
                     read: vec!["src".to_string()],
+                    skip_dirs: None,
                 }),
                 input_roots: vec![PathBuf::from("inputs")],
             },
@@ -1257,5 +1292,114 @@ mod tests {
             registry::BUILTINS.len(),
             "access known set must match tool registry"
         );
+    }
+
+    fn workspace_access(root: PathBuf, skip_dirs: Option<Vec<String>>) -> AccessPolicyConfig {
+        AccessPolicyConfig {
+            filesystem: FilesystemPolicyConfig {
+                workspace: Some(WorkspacePolicyConfig {
+                    root,
+                    read: vec!["src".to_string()],
+                    skip_dirs,
+                }),
+                ..FilesystemPolicyConfig::default()
+            },
+            ..AccessPolicyConfig::default()
+        }
+    }
+
+    #[test]
+    fn omitted_workspace_skip_dirs_deserializes_as_none() {
+        let workspace: WorkspacePolicyConfig =
+            serde_yaml::from_str("root: .\nread: [src]\n").expect("parse");
+        assert_eq!(workspace.skip_dirs, None);
+    }
+
+    #[test]
+    fn empty_workspace_skip_dirs_deserializes_as_empty_list() {
+        let workspace: WorkspacePolicyConfig =
+            serde_yaml::from_str("root: .\nread: [src]\nskip_dirs: []\n").expect("parse");
+        assert_eq!(workspace.skip_dirs, Some(Vec::new()));
+    }
+
+    #[test]
+    fn resolve_omitted_skip_dirs_uses_default_list() {
+        let dir = tempdir().expect("tempdir");
+        fs::create_dir_all(dir.path().join("workspace")).expect("workspace");
+        let access = workspace_access(PathBuf::from("workspace"), None);
+
+        let policy = resolve_access_policy(Some(&access), dir.path()).expect("resolve");
+        assert_eq!(
+            policy.workspace().expect("workspace").skip_dirs,
+            [
+                ".git",
+                "node_modules",
+                "target",
+                "logs",
+                ".cursor",
+                ".code-index"
+            ]
+        );
+    }
+
+    #[test]
+    fn resolve_empty_skip_dirs_keeps_empty_list() {
+        let dir = tempdir().expect("tempdir");
+        fs::create_dir_all(dir.path().join("workspace")).expect("workspace");
+        let access = workspace_access(PathBuf::from("workspace"), Some(Vec::new()));
+
+        let policy = resolve_access_policy(Some(&access), dir.path()).expect("resolve");
+        assert!(policy.workspace().expect("workspace").skip_dirs.is_empty());
+    }
+
+    #[test]
+    fn resolve_explicit_skip_dirs_uses_configured_list() {
+        let dir = tempdir().expect("tempdir");
+        fs::create_dir_all(dir.path().join("workspace")).expect("workspace");
+        let access = workspace_access(
+            PathBuf::from("workspace"),
+            Some(vec!["vendor".to_string(), ".cache".to_string()]),
+        );
+
+        validate_access_config(Some(&access), None::<&str>).expect("valid");
+        let policy = resolve_access_policy(Some(&access), dir.path()).expect("resolve");
+        assert_eq!(
+            policy.workspace().expect("workspace").skip_dirs,
+            ["vendor", ".cache"]
+        );
+    }
+
+    #[test]
+    fn validate_rejects_skip_dirs_that_are_not_directory_names() {
+        for name in ["", ".", "..", "a/b", r"a\b"] {
+            let access = workspace_access(PathBuf::from("."), Some(vec![name.to_string()]));
+            let err = validate_access_config(Some(&access), None::<&str>).expect_err(name);
+            assert!(
+                err.to_string().contains("skip_dirs"),
+                "expected skip_dirs rejection for `{name}`, got {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_rejects_legacy_mode_with_workspace_skip_dirs() {
+        let access = AccessPolicyConfig {
+            mode: AccessModeField::Legacy,
+            filesystem: FilesystemPolicyConfig {
+                workspace: Some(WorkspacePolicyConfig {
+                    root: PathBuf::from("."),
+                    read: Vec::new(),
+                    skip_dirs: Some(vec!["vendor".to_string()]),
+                }),
+                ..FilesystemPolicyConfig::default()
+            },
+            ..AccessPolicyConfig::default()
+        };
+
+        let err = validate_access_config(Some(&access), None::<&str>).expect_err("legacy");
+        assert!(err.to_string().contains("mode: legacy"));
+        let resolve_err =
+            resolve_access_policy(Some(&access), Path::new(".")).expect_err("legacy resolve");
+        assert!(resolve_err.to_string().contains("mode: legacy"));
     }
 }
