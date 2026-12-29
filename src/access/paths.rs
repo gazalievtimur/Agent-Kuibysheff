@@ -3,8 +3,8 @@
 use std::path::{Component, Path, PathBuf};
 
 use super::{
-    AccessMode, CanonicalRoot, PathOperation, ProgramAlias, RelativeGrant, ResolvedAccessPolicy,
-    ResolvedProgramPolicy,
+    default_workspace_skip_dirs, AccessMode, CanonicalRoot, PathOperation, ProgramAlias,
+    RelativeGrant, ResolvedAccessPolicy, ResolvedProgramPolicy,
 };
 
 /// Whether a canonical path stays inside a canonical root (component/`strip_prefix` based).
@@ -212,22 +212,24 @@ impl HomeFsPolicy {
 #[derive(Debug, Clone)]
 pub struct WorkspaceFsPolicy {
     pub read: PathGrantScope,
+    /// Directory names skipped by workspace search.
+    pub skip_dirs: Vec<String>,
 }
 
 impl WorkspaceFsPolicy {
     #[must_use]
     pub fn from_access(policy: &ResolvedAccessPolicy) -> Self {
         if policy.is_legacy() {
-            return Self {
-                read: PathGrantScope::legacy(),
-            };
+            return Self::legacy();
         }
         match policy.workspace() {
             Some(workspace) => Self {
                 read: PathGrantScope::strict(workspace.read.clone()),
+                skip_dirs: workspace.skip_dirs.clone(),
             },
             None => Self {
                 read: PathGrantScope::deny_all(),
+                skip_dirs: default_workspace_skip_dirs(),
             },
         }
     }
@@ -236,7 +238,14 @@ impl WorkspaceFsPolicy {
     pub fn legacy() -> Self {
         Self {
             read: PathGrantScope::legacy(),
+            skip_dirs: default_workspace_skip_dirs(),
         }
+    }
+
+    /// Directory names skipped by workspace search.
+    #[must_use]
+    pub fn skip_dirs(&self) -> &[String] {
+        &self.skip_dirs
     }
 }
 

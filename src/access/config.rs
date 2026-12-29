@@ -104,6 +104,28 @@ pub struct HomeFsPolicyConfig {
     pub write: Vec<String>,
 }
 
+/// Default directory names skipped by workspace search when `skip_dirs` is omitted.
+///
+/// Agent service folders (`.kuibysheff`, `protected`) are not part of this list; they stay
+/// closed independently of config.
+pub const DEFAULT_WORKSPACE_SKIP_DIRS: &[&str] = &[
+    ".git",
+    "node_modules",
+    "target",
+    "logs",
+    ".cursor",
+    ".code-index",
+];
+
+/// Owned copy of [`DEFAULT_WORKSPACE_SKIP_DIRS`].
+#[must_use]
+pub fn default_workspace_skip_dirs() -> Vec<String> {
+    DEFAULT_WORKSPACE_SKIP_DIRS
+        .iter()
+        .map(|name| (*name).to_string())
+        .collect()
+}
+
 /// Workspace root and read grants for `local_tools.*`.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -114,6 +136,12 @@ pub struct WorkspacePolicyConfig {
     /// an empty grant list is interpreted by callers; prefer explicit prefixes.
     #[serde(default)]
     pub read: Vec<String>,
+    /// Directory names skipped by workspace search.
+    ///
+    /// `None` (field omitted) uses [`DEFAULT_WORKSPACE_SKIP_DIRS`]. `Some`, including
+    /// `Some([])`, uses this list as given.
+    #[serde(default)]
+    pub skip_dirs: Option<Vec<String>>,
 }
 
 /// Sandboxed `home.run` program aliases and argv limits.

@@ -41,10 +41,17 @@ pub struct LocalTools {
 impl LocalTools {
     /// Creates a repository-scoped toolset rooted at `root`.
     ///
+    /// `skip_dirs` is the resolved workspace search skip list from access policy.
+    ///
     /// # Errors
     ///
     /// Returns [`LocalToolsError`] if the directory cannot be resolved or is not a directory.
-    pub async fn new(root: &Path, policy: WorkspaceFsPolicy) -> Result<Self, LocalToolsError> {
+    pub async fn new(
+        root: &Path,
+        mut policy: WorkspaceFsPolicy,
+        skip_dirs: Vec<String>,
+    ) -> Result<Self, LocalToolsError> {
+        policy.skip_dirs = skip_dirs;
         fs::create_dir_all(root)
             .await
             .map_err(|error| local_io("create_dir_all", root, error))?;
@@ -526,7 +533,9 @@ mod tests {
 
     async fn fixture() -> (tempfile::TempDir, LocalTools) {
         let dir = tempfile::tempdir().expect("temp dir");
-        let tools = LocalTools::new(dir.path(), WorkspaceFsPolicy::legacy())
+        let policy = WorkspaceFsPolicy::legacy();
+        let skip_dirs = policy.skip_dirs.clone();
+        let tools = LocalTools::new(dir.path(), policy, skip_dirs)
             .await
             .expect("local tools");
         (dir, tools)
@@ -760,8 +769,12 @@ mod tests {
 
         let policy = WorkspaceFsPolicy {
             read: PathGrantScope::strict(vec![RelativeGrant::parse("src").unwrap()]),
+            skip_dirs: crate::access::default_workspace_skip_dirs(),
         };
-        let tools = LocalTools::new(dir.path(), policy).await.expect("tools");
+        let skip_dirs = policy.skip_dirs.clone();
+        let tools = LocalTools::new(dir.path(), policy, skip_dirs)
+            .await
+            .expect("tools");
 
         tools
             .call("read_file", json!({"path": "src/ok.txt"}))
@@ -792,8 +805,12 @@ mod tests {
 
         let policy = WorkspaceFsPolicy {
             read: PathGrantScope::strict(vec![RelativeGrant::parse("docs").unwrap()]),
+            skip_dirs: crate::access::default_workspace_skip_dirs(),
         };
-        let tools = LocalTools::new(dir.path(), policy).await.expect("tools");
+        let skip_dirs = policy.skip_dirs.clone();
+        let tools = LocalTools::new(dir.path(), policy, skip_dirs)
+            .await
+            .expect("tools");
         let result = tools
             .call("search_docs", json!({"query": "needle"}))
             .await

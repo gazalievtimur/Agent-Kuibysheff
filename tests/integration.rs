@@ -157,7 +157,9 @@ async fn make_tools_with_runner(
     let home = HomeFs::new(dir, home_policy, runner, RunCancel::new())
         .await
         .expect("home");
-    let local_tools = LocalTools::new(dir, WorkspaceFsPolicy::legacy())
+    let workspace_policy = WorkspaceFsPolicy::legacy();
+    let skip_dirs = workspace_policy.skip_dirs.clone();
+    let local_tools = LocalTools::new(dir, workspace_policy, skip_dirs)
         .await
         .expect("local tools");
     Arc::new(CompositeToolExecutor::new(
