@@ -111,10 +111,11 @@ impl AgentCatalog {
                 },
             ));
         }
+        let (server, name) = registry::canonical_builtin_call(&args.server, &args.tool);
         let Some(tool) = self
             .tools
             .iter()
-            .find(|tool| tool.server == args.server && tool.name == args.tool)
+            .find(|tool| tool.server == server && tool.name == name)
         else {
             return Err(ToolError::Policy(PolicyError::ToolDenied {
                 tool: format!("{}.{}", args.server, args.tool),

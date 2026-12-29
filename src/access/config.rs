@@ -76,6 +76,8 @@ impl AccessPolicyConfig {
 #[serde(deny_unknown_fields, default)]
 pub struct ToolsPolicyConfig {
     /// Empty means no built-ins are allowed (fail-closed).
+    ///
+    /// `local_tools.search_docs` is accepted as an alias of `local_tools.search_in_files`.
     #[serde(default)]
     pub builtins: Vec<String>,
 }

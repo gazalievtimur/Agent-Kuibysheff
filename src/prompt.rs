@@ -183,7 +183,7 @@ mod tests {
             QualifiedTool::parse("home.list").unwrap(),
             QualifiedTool::parse("home.read").unwrap(),
             QualifiedTool::parse("home.write").unwrap(),
-            QualifiedTool::parse("local_tools.search_docs").unwrap(),
+            QualifiedTool::parse("local_tools.search_in_files").unwrap(),
             QualifiedTool::parse("local_tools.read_file").unwrap(),
         ]);
         EffectiveToolPolicy::compile(&access, &skills, [])
@@ -277,6 +277,7 @@ mod tests {
         );
         assert!(!rules.contains("- home.write"));
         assert!(!rules.contains("- home.run"));
+        assert!(!rules.contains("local_tools.search_in_files"));
         assert!(!rules.contains("local_tools.search_docs"));
         assert!(!rules.contains("local_tools.read_file"));
         assert!(
@@ -320,7 +321,8 @@ mod tests {
             "the raw body protocol stays in the tool description: {rules}"
         );
         assert!(!rules.contains("few hundred"), "{rules}");
-        assert!(rules.contains("local_tools.search_docs"));
+        assert!(rules.contains("local_tools.search_in_files"));
+        assert!(!rules.contains("local_tools.search_docs"));
         assert!(rules.contains("local_tools.read_file"));
         assert!(!rules.contains("home.run"));
     }

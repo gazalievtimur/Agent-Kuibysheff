@@ -81,7 +81,7 @@ fn tool_kind_for(server: &str, tool: &str) -> ToolKind {
         ("home", "read" | "list") => ToolKind::Read,
         ("home", "write") => ToolKind::Edit,
         ("home", "run") => ToolKind::Execute,
-        ("local_tools", "search_docs") => ToolKind::Search,
+        ("local_tools", "search_in_files" | "search_docs") => ToolKind::Search,
         ("local_tools", "read_file") => ToolKind::Read,
         _ => ToolKind::Other,
     }

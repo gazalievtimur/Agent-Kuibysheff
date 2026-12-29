@@ -58,8 +58,13 @@ fn run_builtins(args: &ConfigArgs, cmd: &BuiltinsCmd) -> Result<(), ConfigCmdErr
                 .config
                 .access
                 .get_or_insert_with(AccessPolicyConfig::default);
-            let name = qt.qualified();
-            if !access.tools.builtins.iter().any(|t| t == &name) {
+            let name = crate::tools::registry::canonical_builtin_name(&qt.qualified()).to_string();
+            if !access
+                .tools
+                .builtins
+                .iter()
+                .any(|t| crate::tools::registry::canonical_builtin_name(t) == name)
+            {
                 access.tools.builtins.push(name.clone());
             }
             save_profile_config(&profile.paths, &profile.config)?;
@@ -80,6 +85,7 @@ fn run_builtins(args: &ConfigArgs, cmd: &BuiltinsCmd) -> Result<(), ConfigCmdErr
         BuiltinsCmd::Remove { tool } => {
             let qt = QualifiedTool::parse(tool).map_err(ConfigCmdError::message)?;
             let name = qt.qualified();
+            let canonical = crate::tools::registry::canonical_builtin_name(&name);
             let mut profile = load_profile(&args.identity)?;
             let Some(access) = profile.config.access.as_mut() else {
                 return Err(ConfigCmdError::message(
@@ -87,7 +93,10 @@ fn run_builtins(args: &ConfigArgs, cmd: &BuiltinsCmd) -> Result<(), ConfigCmdErr
                 ));
             };
             let before = access.tools.builtins.len();
-            access.tools.builtins.retain(|t| t != &name);
+            access
+                .tools
+                .builtins
+                .retain(|t| crate::tools::registry::canonical_builtin_name(t) != canonical);
             if access.tools.builtins.len() == before {
                 return Err(ConfigCmdError::message(format!(
                     "builtin `{name}` was not in the allowlist"

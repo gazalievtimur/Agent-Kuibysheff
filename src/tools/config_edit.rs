@@ -468,7 +468,12 @@ impl ConfigEditor {
             .config
             .access
             .get_or_insert_with(AccessPolicyConfig::default);
-        if !access.tools.builtins.iter().any(|tool| tool == &name) {
+        if !access
+            .tools
+            .builtins
+            .iter()
+            .any(|tool| crate::tools::registry::canonical_builtin_name(tool) == name)
+        {
             access.tools.builtins.push(name);
         }
         let builtins = access.tools.builtins.clone();
@@ -480,6 +485,7 @@ impl ConfigEditor {
         let name = QualifiedTool::parse(&args.tool)
             .map_err(invalid)?
             .qualified();
+        let canonical = crate::tools::registry::canonical_builtin_name(&name).to_string();
         let mut profile = self.load(&args.agent)?;
         let Some(access) = profile.config.access.as_mut() else {
             return Err(invalid(
@@ -487,7 +493,10 @@ impl ConfigEditor {
             ));
         };
         let before = access.tools.builtins.len();
-        access.tools.builtins.retain(|tool| tool != &name);
+        access
+            .tools
+            .builtins
+            .retain(|tool| crate::tools::registry::canonical_builtin_name(tool) != canonical);
         if access.tools.builtins.len() == before {
             return Err(invalid(format!(
                 "builtin `{name}` was not in the allowlist"
@@ -637,7 +646,7 @@ fn known_builtin_name(raw: &str) -> Result<String, ToolError> {
             "unknown built-in tool `{name}` in access.tools.builtins"
         )));
     }
-    Ok(name)
+    Ok(crate::tools::registry::canonical_builtin_name(&name).to_string())
 }
 
 fn provider_view(cfg: &AppConfig) -> Value {
