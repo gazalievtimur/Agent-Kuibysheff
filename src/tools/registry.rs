@@ -629,4 +629,24 @@ mod tests {
             assert!(lookup_qualified(name).is_some());
         }
     }
+
+    #[test]
+    fn search_docs_alias_resolves_to_search_in_files() {
+        assert!(is_known_builtin(SEARCH_DOCS_ALIAS));
+        assert_eq!(canonical_builtin_name(SEARCH_DOCS_ALIAS), SEARCH_IN_FILES);
+        assert_eq!(
+            canonical_builtin_call("local_tools", "search_docs"),
+            ("local_tools", "search_in_files")
+        );
+        assert_eq!(
+            builtin_alias_tool("local_tools", "search_in_files"),
+            Some("search_docs")
+        );
+        let by_alias = lookup("local_tools", "search_docs").expect("alias lookup");
+        assert_eq!(by_alias.name, SEARCH_IN_FILES);
+        assert_eq!(by_alias.tool, "search_in_files");
+        let by_qualified = lookup_qualified(SEARCH_DOCS_ALIAS).expect("qualified alias");
+        assert_eq!(by_qualified.name, SEARCH_IN_FILES);
+        assert!(!is_known_builtin("local_tools.search_docs_extra"));
+    }
 }

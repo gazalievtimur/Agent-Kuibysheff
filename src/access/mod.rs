@@ -1169,6 +1169,52 @@ mod tests {
     }
 
     #[test]
+    fn search_docs_alias_grants_canonical_search_in_files() {
+        let access_cfg = AccessPolicyConfig {
+            tools: ToolsPolicyConfig {
+                builtins: vec!["local_tools.search_docs".to_string()],
+            },
+            ..AccessPolicyConfig::default()
+        };
+        validate_access_config(Some(&access_cfg), None::<&str>).expect("alias is known");
+        let resolved = resolve_builtins(&access_cfg.tools).expect("resolve alias");
+        let canonical = QualifiedTool::parse("local_tools.search_in_files").unwrap();
+        let alias = QualifiedTool::parse("local_tools.search_docs").unwrap();
+        assert!(resolved.contains(&canonical));
+        assert!(!resolved.contains(&alias));
+
+        let access = ResolvedAccessPolicy {
+            allowed_builtins: resolved,
+            ..ResolvedAccessPolicy::legacy()
+        };
+        assert!(access.allows_builtin(&canonical));
+        assert!(access.allows_builtin(&alias));
+
+        let skills = BTreeSet::from([alias.clone()]);
+        let effective = EffectiveToolPolicy::compile(&access, &skills, []);
+        assert!(effective.allows(&canonical));
+        assert!(effective.allows(&alias));
+        assert!(effective.allows_server_tool("local_tools", "search_in_files"));
+        assert!(effective.allows_server_tool("local_tools", "search_docs"));
+        assert_eq!(
+            effective.advertised(),
+            vec!["local_tools.search_in_files".to_string()]
+        );
+
+        let duplicate = AccessPolicyConfig {
+            tools: ToolsPolicyConfig {
+                builtins: vec![
+                    "local_tools.search_docs".to_string(),
+                    "local_tools.search_in_files".to_string(),
+                ],
+            },
+            ..AccessPolicyConfig::default()
+        };
+        let err = validate_access_config(Some(&duplicate), None::<&str>).expect_err("duplicate");
+        assert!(err.to_string().contains("duplicate"));
+    }
+
+    #[test]
     fn effective_policy_intersects_builtins_and_mcp_with_skills() {
         let access = ResolvedAccessPolicy::legacy();
         let skills = BTreeSet::from([

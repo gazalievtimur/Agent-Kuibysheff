@@ -1284,4 +1284,42 @@ mod tests {
             .expect_err("key");
         assert!(rejected.to_string().contains("api_key"), "{rejected}");
     }
+
+    #[test]
+    fn builtins_add_and_remove_accept_search_docs_alias() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        scaffold(dir.path(), "demo");
+        let editor = editor(dir.path());
+
+        let added = editor
+            .call_sync("builtins_add", json!({"tool": "local_tools.search_docs"}))
+            .expect("add alias");
+        let builtins = added["builtins"].as_array().expect("builtins");
+        assert!(
+            builtins
+                .iter()
+                .any(|name| name == "local_tools.search_in_files"),
+            "{added}"
+        );
+        assert!(
+            !builtins
+                .iter()
+                .any(|name| name == "local_tools.search_docs"),
+            "{added}"
+        );
+
+        let removed = editor
+            .call_sync(
+                "builtins_remove",
+                json!({"tool": "local_tools.search_docs"}),
+            )
+            .expect("remove alias");
+        let builtins = removed["builtins"].as_array().expect("builtins");
+        assert!(
+            !builtins
+                .iter()
+                .any(|name| name == "local_tools.search_in_files"),
+            "{removed}"
+        );
+    }
 }
