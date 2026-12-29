@@ -676,6 +676,218 @@ mod tests {
         (dir, tools)
     }
 
+    fn matched_files(result: &Value) -> HashSet<String> {
+        result["matches"]
+            .as_array()
+            .expect("matches")
+            .iter()
+            .map(|entry| entry["file"].as_str().unwrap_or_default().to_string())
+            .collect()
+    }
+
+    async fn write_fixture_file(root: &Path, relative: &str, bytes: impl AsRef<[u8]>) {
+        let path = root.join(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).await.expect("fixture dir");
+        }
+        fs::write(&path, bytes).await.expect("fixture file");
+    }
+
+    #[tokio::test]
+    async fn string_search_finds_phrase_and_skips_binary_file() {
+        let (dir, tools) = fixture().await;
+        let root = dir.path();
+        write_fixture_file(root, "docs/note.txt", "visible unique_phrase_alpha").await;
+        write_fixture_file(
+            root,
+            "assets/blob.bin",
+            b"\0unique_phrase_alpha hidden in binary",
+        )
+        .await;
+
+        let result = tools
+            .call(
+                "search_in_files",
+                json!({"query": "unique_phrase_alpha", "kind": "string"}),
+            )
+            .await
+            .expect("string search");
+
+        let files = matched_files(&result);
+        assert!(files.contains("docs/note.txt"));
+        assert!(!files.contains("assets/blob.bin"));
+        assert_eq!(result["total_matches"], 1);
+        assert_eq!(result["matches"][0]["file"], "docs/note.txt");
+        assert_eq!(result["matches"][0]["line"], 1);
+    }
+
+    #[tokio::test]
+    async fn binary_search_finds_hex_in_binary_file_and_skips_text_file() {
+        let (dir, tools) = fixture().await;
+        let root = dir.path();
+        write_fixture_file(root, "payload.bin", [0x11, 0x00, 0x1A, 0xFF, 0x22]).await;
+        write_fixture_file(root, "notes.txt", "pattern 00 1A FF lives in text").await;
+
+        let spaced = tools
+            .call(
+                "search_in_files",
+                json!({"query": "00 1A FF", "kind": "binary"}),
+            )
+            .await
+            .expect("spaced hex");
+        let compact = tools
+            .call(
+                "search_in_files",
+                json!({"query": "001AFF", "kind": "binary"}),
+            )
+            .await
+            .expect("compact hex");
+
+        for result in [&spaced, &compact] {
+            let files = matched_files(result);
+            assert!(files.contains("payload.bin"));
+            assert!(!files.contains("notes.txt"));
+            assert_eq!(result["total_matches"], 1);
+            assert_eq!(result["matches"][0]["file"], "payload.bin");
+            assert_eq!(result["matches"][0]["offset"], 1);
+            assert!(
+                result["matches"][0]["snippet"]
+                    .as_str()
+                    .expect("snippet")
+                    .starts_with("00 1A FF"),
+                "snippet should start at the matched bytes: {}",
+                result["matches"][0]["snippet"]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn default_search_skips_code_index_directory() {
+        let (dir, tools) = fixture().await;
+        let root = dir.path();
+        write_fixture_file(root, "docs/hit.txt", "needle_skip").await;
+        write_fixture_file(root, ".code-index/hit.txt", "needle_skip").await;
+
+        let result = tools
+            .call(
+                "search_in_files",
+                json!({"query": "needle_skip", "max_results": 10}),
+            )
+            .await
+            .expect("default search");
+
+        let files = matched_files(&result);
+        assert!(files.contains("docs/hit.txt"));
+        assert!(!files.contains(".code-index/hit.txt"));
+        assert_eq!(result["total_matches"], 1);
+    }
+
+    #[tokio::test]
+    async fn include_dirs_walks_code_index_again() {
+        let (dir, tools) = fixture().await;
+        let root = dir.path();
+        write_fixture_file(root, "docs/hit.txt", "needle_skip").await;
+        write_fixture_file(root, ".code-index/hit.txt", "needle_skip").await;
+
+        let result = tools
+            .call(
+                "search_in_files",
+                json!({
+                    "query": "needle_skip",
+                    "max_results": 10,
+                    "include_dirs": [".code-index"]
+                }),
+            )
+            .await
+            .expect("include search");
+
+        let files = matched_files(&result);
+        assert!(files.contains("docs/hit.txt"));
+        assert!(files.contains(".code-index/hit.txt"));
+        assert_eq!(result["total_matches"], 2);
+    }
+
+    #[tokio::test]
+    async fn call_skip_dirs_adds_folder_to_skip_list() {
+        let (dir, tools) = fixture().await;
+        let root = dir.path();
+        write_fixture_file(root, "docs/hit.txt", "needle_skip").await;
+        write_fixture_file(root, "vendor/hit.txt", "needle_skip").await;
+
+        let open = tools
+            .call(
+                "search_in_files",
+                json!({"query": "needle_skip", "max_results": 10}),
+            )
+            .await
+            .expect("open search");
+        let skipped = tools
+            .call(
+                "search_in_files",
+                json!({
+                    "query": "needle_skip",
+                    "max_results": 10,
+                    "skip_dirs": ["vendor"]
+                }),
+            )
+            .await
+            .expect("skip search");
+
+        let open_files = matched_files(&open);
+        assert!(open_files.contains("docs/hit.txt"));
+        assert!(open_files.contains("vendor/hit.txt"));
+
+        let skipped_files = matched_files(&skipped);
+        assert!(skipped_files.contains("docs/hit.txt"));
+        assert!(!skipped_files.contains("vendor/hit.txt"));
+        assert_eq!(skipped["total_matches"], 1);
+    }
+
+    #[tokio::test]
+    async fn include_dirs_cannot_open_protected_or_kuibysheff() {
+        let (dir, tools) = fixture().await;
+        let root = dir.path();
+        write_fixture_file(root, "docs/ok.txt", "closed_needle").await;
+        write_fixture_file(root, ".kuibysheff/secret.txt", "closed_needle").await;
+        write_fixture_file(root, "protected/secret.txt", "closed_needle").await;
+
+        let result = tools
+            .call(
+                "search_in_files",
+                json!({
+                    "query": "closed_needle",
+                    "max_results": 10,
+                    "include_dirs": [".kuibysheff", "protected"]
+                }),
+            )
+            .await
+            .expect("include service dirs");
+
+        let files = matched_files(&result);
+        assert!(files.contains("docs/ok.txt"));
+        assert!(!files.contains(".kuibysheff/secret.txt"));
+        assert!(!files.contains("protected/secret.txt"));
+        assert_eq!(result["total_matches"], 1);
+    }
+
+    #[tokio::test]
+    async fn search_docs_alias_call_with_old_args_still_finds_phrase() {
+        let (dir, tools) = fixture().await;
+        write_fixture_file(dir.path(), "note.txt", "alias still finds this phrase").await;
+
+        let result = tools
+            .call(
+                "search_docs",
+                json!({"query": "this phrase", "max_results": 8}),
+            )
+            .await
+            .expect("alias search");
+
+        assert_eq!(result["total_matches"], 1);
+        assert_eq!(result["matches"][0]["file"], "note.txt");
+        assert_eq!(result["matches"][0]["line"], 1);
+    }
+
     #[tokio::test]
     async fn search_docs_finds_text_and_skips_blacklisted_extensions() {
         let (dir, tools) = fixture().await;

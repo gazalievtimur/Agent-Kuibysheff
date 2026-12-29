@@ -1215,6 +1215,30 @@ mod tests {
     }
 
     #[test]
+    fn skills_allowed_tools_search_docs_still_grants_search() {
+        let catalog = crate::skills::dsl::SkillsCatalog::parse(
+            r#"
+            skill "research" {
+              policy: "safe"
+              allowed_tools: ["local_tools.search_docs"]
+            }
+            "#,
+        )
+        .expect("skills parse");
+        let skills = catalog.allowed_qualified_tools();
+        assert!(skills.contains(&QualifiedTool::parse("local_tools.search_docs").unwrap()));
+
+        let access = ResolvedAccessPolicy::legacy();
+        let effective = EffectiveToolPolicy::compile(&access, &skills, []);
+        assert!(effective.allows_server_tool("local_tools", "search_in_files"));
+        assert!(effective.allows_server_tool("local_tools", "search_docs"));
+        assert_eq!(
+            effective.advertised(),
+            vec!["local_tools.search_in_files".to_string()]
+        );
+    }
+
+    #[test]
     fn effective_policy_intersects_builtins_and_mcp_with_skills() {
         let access = ResolvedAccessPolicy::legacy();
         let skills = BTreeSet::from([
