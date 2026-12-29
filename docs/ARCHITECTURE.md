@@ -139,7 +139,7 @@ are not implemented.
 
 - `src/tools/mod.rs` — `CompositeToolExecutor` routes built-in `home`/`local_tools` calls and falls through to MCP; `PolicyToolExecutor` wraps it and enforces `EffectiveToolPolicy`.
 - `src/tools/fs_home.rs` — built-in `home.*` tools (list, read, write, run). Enforces `HomeFsPolicy` and runs `home.run` through the sandbox runner.
-- `src/tools/local_tools.rs` — built-in `local_tools.*` tools (search_docs, read_file) for repository research. Enforces `WorkspaceFsPolicy`.
+- `src/tools/local_tools.rs` — built-in `local_tools.*` tools (`search_in_files`, with alias `search_docs`, and `read_file`) for repository research. Enforces `WorkspaceFsPolicy`, including `skip_dirs`. `.kuibysheff` and `protected` stay closed.
 - `src/access/config.rs` — raw YAML/JSON access DTOs (`AccessPolicyConfig` and nested types); no dependency on `crate::config`.
 - `src/access/mod.rs` — validates/resolves DTOs into `ResolvedAccessPolicy` (`TryFrom<AccessResolveInput>`), plus `EffectiveToolPolicy`, `QualifiedTool`, `ProgramAlias`, strict vs explicit `access.mode: legacy`.
 - `src/access/paths.rs` — path grant logic: `RelativeGrant`, `PathGrantScope`, `HomeFsPolicy`, `WorkspaceFsPolicy`, `InputFilesPolicy`.
@@ -291,7 +291,7 @@ The runtime uses a layered policy:
 4. `EffectiveToolPolicy::compile` builds the final allowlist:
 
    ```text
-   KNOWN_BUILTINS = {home.list, home.read, home.write, home.run, local_tools.search_docs, local_tools.read_file, profile.list_skill, profile.read_skill}
+   KNOWN_BUILTINS = {home.list, home.read, home.write, home.run, local_tools.search_in_files, local_tools.read_file, profile.list_skill, profile.read_skill}
 
    effective_builtins = KNOWN_BUILTINS ∩ access.tools.builtins ∩ skills.allowed_tools
    effective_mcp      = all_discovered_mcp_tools ∩ skills.allowed_tools
@@ -300,6 +300,7 @@ The runtime uses a layered policy:
    ```
 
    - Built-ins require both the config allowlist and the skills allowlist.
+   - `local_tools.search_docs` is accepted as an alias of `local_tools.search_in_files`.
    - MCP tools require a skills allowlist entry; discovery alone is not enough.
    - `profile.list_skill` and `profile.read_skill` are added when at least one
      skill package folder is present under the effective packages root. They

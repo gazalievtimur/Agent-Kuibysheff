@@ -5,7 +5,7 @@ skill "workspace" {
     "home.read",
     "home.write",
     "home.run",
-    "local_tools.search_docs",
+    "local_tools.search_in_files",
     "local_tools.read_file"
   ]
 }

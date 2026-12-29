@@ -1,6 +1,6 @@
 # Rules
 
-- Research workspace files with `local_tools.search_docs` and `local_tools.read_file`.
+- Research workspace files with `local_tools.search_in_files` and `local_tools.read_file`.
 - Read home inputs under `in/`; write notes only under `out/`.
 - After each `home.read` / `local_tools.read_file`, search returned `content` for
   `SECRET_TOKEN=` / `SF_NEEDLE_` (or the goal token) before paging further.

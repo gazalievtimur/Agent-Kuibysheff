@@ -6,7 +6,7 @@ export const BUILTIN_TOOLS = [
   "home.read",
   "home.write",
   "home.run",
-  "local_tools.search_docs",
+  "local_tools.search_in_files",
   "local_tools.read_file",
 ] as const;
 
@@ -74,7 +74,7 @@ export interface AccessConfig {
   tools?: { builtins?: string[] };
   filesystem?: {
     home?: { read?: string[]; write?: string[] };
-    workspace?: { root?: string; read?: string[] };
+    workspace?: { root?: string; read?: string[]; skip_dirs?: string[] };
     input_roots?: string[];
   };
   run?: {
@@ -218,10 +218,14 @@ export function applyEditable(base: AppConfig, edit: EditableAgentConfig): AppCo
     },
   };
   if (edit.access.workspaceRoot.trim()) {
+    const previousSkipDirs = access.filesystem.workspace?.skip_dirs;
     access.filesystem.workspace = {
       root: edit.access.workspaceRoot.trim(),
       read: [...edit.access.workspaceRead],
     };
+    if (previousSkipDirs) {
+      access.filesystem.workspace.skip_dirs = [...previousSkipDirs];
+    }
   } else if (access.filesystem.workspace) {
     delete access.filesystem.workspace;
   }

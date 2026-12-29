@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `access.filesystem.workspace.skip_dirs` lists directory names that workspace
+  search skips. When the field is omitted, the default list is `.git`,
+  `node_modules`, `target`, `logs`, `.cursor`, and `.code-index`. A set list,
+  including `[]`, is used as given. `legacy` mode cannot set the field and
+  always uses the default list.
+- `local_tools.search_in_files` accepts `kind` (`string` or `binary`),
+  `skip_dirs`, and `include_dirs`. String search matches one literal phrase in
+  UTF-8 text files. Binary search takes a hex query and returns `file`,
+  `offset`, and a short hex snippet from binary files.
+
+### Changed
+
+- The canonical workspace search tool is `local_tools.search_in_files`.
+  `local_tools.search_docs` remains a working alias in `access.tools.builtins`,
+  `skills.allowed_tools`, and the call itself. `agent.list_tools` shows
+  `search_in_files`. Granting either name allows both calls.
+- Search classifies files by content. The previous extension blacklist is no
+  longer used. `.kuibysheff` and `protected` stay closed: neither config nor
+  `include_dirs` can open them.
+
 ## [0.3.3] - 2026-12-10
 
 ### Added
